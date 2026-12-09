@@ -1,0 +1,56 @@
+#!/bin/bash
+#########################################################################################
+# gwan-update.sh - update G-WAN customization (servlets, handlers, etc.) for NGWx from local source.
+# Params:
+#	$1 full path of NGWx installation source (git repo clone named ngwx/installation).
+#
+# Details:
+#	*	Assumes target is at ./gwan-active.
+#	*	Moves the installation-default configuration to _nnn.nnn.nnn.nnn/...
+#		to disable that configuration (but retain example scripts, etc.).
+#	*	Copies the currently-active configuration into the new installation.
+#	*	Updates the gwan-active symbolic link to point to the new installation.
+shopt -s extglob
+
+ngwxGroup="ngwx"
+gwDefaultUser="www-data"
+gwDefaultGroup="www-data"
+gwActivePath="./gwan-active"
+
+if [[ -z "$(sudo echo true)" ]]; then
+	echo "Error:  installation script requires sudo access."
+	exit
+elif [[ ! -d $1 ]]; then
+	echo "Usage:  ./gwan-update.sh    path/to/ngwx/installation"
+	exit
+fi
+
+gwSourceRoot="${1%%+(/)}/"
+gwDestRoot="./gwan-active"
+
+#########################################################################################
+gwSourcePath="${gwSourceRoot}slash/opt/gwan/include/"
+gwDestPath="${gwDestRoot}/include/"
+echo "Updating $gwDestPath ..."
+sudo rsync -tcubrvh $gwSourcePath $gwDestPath
+
+gwSourcePath="${gwSourceRoot}slash/opt/gwan/0.0.0.0:80/#0.0.0.0/handlers/"
+for hostConfig in $gwDestRoot/+([0-9]).*/; do
+	gwDestPath="${hostConfig}#0.0.0.0/handlers/"
+	echo "Updating $gwDestPath ..."
+	sudo rsync -tcubrvh $gwSourcePath $gwDestPath
+done
+
+gwSourcePath="${gwSourceRoot}slash/opt/gwan/0.0.0.0:80/#0.0.0.0/csp/"
+for hostConfig in $gwDestRoot/+([0-9]).*/; do
+	gwDestPath="${hostConfig}#0.0.0.0/csp/"
+	echo "Updating $gwDestPath ..."
+	sudo rsync -tcubrvh $gwSourcePath $gwDestPath
+done
+
+############
+# Set the file ownerships and permissions (see http://gwan.com/faq#404 ) ...
+sudo chown --recursive --no-dereference $gwDefaultUser:$gwDefaultGroup $gwDestRoot
+sudo chmod --recursive u+rwX,g+rwXs $gwDestRoot
+
+echo "Done!"

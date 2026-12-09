@@ -1,0 +1,89 @@
+Tile on Demand:
+
+0. at Home directory, clone ngwx:
+
+	git clone git@hrdgitrepol01.universalweather.net:root/ngwx.git
+
+1. Create a branch and use it
+	git checkout -b ToD_whuang_WIP
+
+2. Edit file:
+	vi ../installation/slash/opt/gwan/0.0.0.0:80/#0.0.0.0/csp/ngwx2TileOnDemand.cpp
+
+	i) search "my_run_cmd"
+
+[8/4/2015 9:03:41 AM] Henry Butowsky: ./installation/slash/opt/gwan/include/util.hpp
+[8/4/2015 9:06:08 AM] Henry Butowsky: popTileList
+[8/4/2015 9:07:56 AM] Henry Butowsky: tile::getArgs2Hash
+[8/4/2015 9:09:03 AM] Henry Butowsky: tile::getStringNCL
+[8/4/2015 9:18:38 AM] Henry Butowsky: tile::tile
+[8/4/2015 9:19:22 AM] Henry Butowsky: tile::getArgs2Hash
+[8/4/2015 9:26:37 AM] Henry Butowsky: /home/hbutowsky/SOURCES/tile_process
+[8/4/2015 9:33:51 AM] Henry Butowsky: /var/log/ngwx
+[8/4/2015 9:34:02 AM] Henry Butowsky: checkWxDrawPubs.log
+
+
+[8:14:38 AM] Henry Butowsky: hi wei,
+[8:14:50 AM] Henry Butowsky: been looking abit more at semaphores
+[8:15:34 AM] Henry Butowsky: if you do ipcs -m
+[8:15:52 AM] Henry Butowsky: you can see the shared memory in kernal
+[8:15:59 AM] Henry Butowsky: if you do ipcs -s
+[8:16:15 AM] Henry Butowsky: you can see the semaphores in kernal
+
+
+
+Deploy weather depiction layer:
+
+1. Update: /etc/cron.d/ngwxCron
+	to have cronjob running.
+
+2. For test purpose, create a file:
+	/opt/ngwx/bin/testCron-2.sh
+	update/touch it to make it run.
+
+3. edit multiTiler to add wxdepiction:
+
+60d59
+<
+66,67d64
+< wxdepictionDict = dict({'resolution': None, 'FL_List': [None], 'FH_List': [None], 'scriptName': "metar.ncl", 'gribName': "huh"})
+<
+72c69
+< productList = dict({'wind': windDict, 'wind2': wind2Dict, 'precip': precipDict, 'convec_precip': convec_precipDict, 'fog': fogDict, 'turbulence': turbulenceDict, 'surface_contours': surface_contoursDict, 'icing': icingDict, 'echo_top': echo_topDict, 'highlevel_symbols': highlevel_symbolsDict, 'lowlevel_symbols': lowlevel_symbolsDict, 'preliminary_symbols': preliminary_symbolsDict, 'surface_symbols': surface_symbolsDict, 'wxdepiction': wxdepictionDict})
+---
+> productList = dict({'wind': windDict, 'wind2': wind2Dict, 'precip': precipDict, 'convec_precip': convec_precipDict, 'fog': fogDict, 'turbulence': turbulenceDict, 'surface_contours': surface_contoursDict, 'icing': icingDict, 'echo_top': echo_topDict, 'highlevel_symbols': highlevel_symbolsDict, 'lowlevel_symbols': lowlevel_symbolsDict, 'preliminary_symbols': preliminary_symbolsDict, 'surface_symbols': surface_symbolsDict})
+
+
+	update/touch it to make it run.
+
+3. edit multiTiler to add wxdepiction:
+
+60d59
+<
+66,67d64
+< wxdepictionDict = dict({'resolution': None, 'FL_List': [None], 'FH_List': [None], 'scriptName': "metar.ncl", 'gribName': "huh"})
+<
+72c69
+< productList = dict({'wind': windDict, 'wind2': wind2Dict, 'precip': precipDict, 'convec_precip': convec_precipDict, 'fog': fogDict, 'turbulence': turbulenceDict, 'surface_contours': surface_contoursDict, 'icing': icingDict, 'echo_top': echo_topDict, 'highlevel_symbols': highlevel_symbolsDict, 'lowlevel_symbols': lowlevel_symbolsDict, 'preliminary_symbols': preliminary_symbolsDict, 'surface_symbols': surface_symbolsDict, 'wxdepiction': wxdepictionDict})
+---
+> productList = dict({'wind': windDict, 'wind2': wind2Dict, 'precip': precipDict, 'convec_precip': convec_precipDict, 'fog': fogDict, 'turbulence': turbulenceDict, 'surface_contours': surface_contoursDict, 'icing': icingDict, 'echo_top': echo_topDict, 'highlevel_symbols': highlevel_symbolsDict, 'lowlevel_symbols': lowlevel_symbolsDict, 'preliminary_symbols': preliminary_symbolsDict, 'surface_symbols': surface_symbolsDict})
+
+For maunually test:
+
+Metar data is at: /var/cache/ngwx/wxdepiction
+
+inFile=/var/cache/ngwx/wxdepiction/metar_1439847000.txt
+
+run multiTiler:
+
+a. 	multiTiler --help
+
+b.	multiTiler -P wxdepiction -z 1 2 3 4 5 6 -k -m -j 2 -d -v ${inFile}
+
+c.	converting/slicing
+
+    gm convert /var/cache/ngwx/map-images/wxdepiction/z_1/t_1439812800/wxdepiction_map_z_1.png \
+	-gravity Center -crop "512x512+0+0" \
+	+page -crop 256x256 +adjoin \
+	/var/cache/ngwx/sliced-images/wxdepiction_tile/z_1/t_1439812800/wxdepiction_tile_z_1_n%d.png
+

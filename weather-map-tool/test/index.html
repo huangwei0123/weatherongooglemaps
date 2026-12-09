@@ -1,0 +1,107 @@
+<html>
+<head>
+<title>Google Maps JavaScript API v3 Example: Fusion Table Layers</title>
+
+  <style>
+    html {
+      height: 100%;
+    }
+
+    body {
+      height: 100%;
+      margin: 0;
+      padding: 0;
+    }
+
+    #map_canvas {
+      height: 100%;
+    }
+
+    #checkboxes { 
+      position: absolute; 
+      top: 50px; 
+      right: 10px;
+      font-family: 'arial', 'sans-serif'; 
+      font-size: 14px;
+      background-color: white;
+      border: 1px solid black;
+      padding: 10px 10px 0px 10px;
+    }
+  </style>
+
+<script type="text/javascript" src="http://maps.google.com/maps/api/js?sensor=false"></script>
+
+<script type="text/javascript">
+
+//Source: http://www.geocodezip.com/insight-projects_com_pedc_A.html 
+
+//List with Fusion Tables. Upper layer must be the last one in the list. 
+  var tableId2 = 1933726; // Brussels museums
+  var tableId1 = 3084017; // Brussels supermarkets
+
+  var layer1 = new google.maps.FusionTablesLayer(tableId1);
+  var layer2 = new google.maps.FusionTablesLayer(tableId2);
+
+  function initialize() {
+    var myLatLng = new google.maps.LatLng(50.85034,4.35171); // Map is centered here  
+    var myOptions = {
+		     zoom: 14,
+		     center: myLatLng,
+		     mapTypeId: google.maps.MapTypeId.ROADMAP
+	            };
+		
+    map = new google.maps.Map(document.getElementById("map_canvas"), myOptions); 
+		
+    layer1.setMap(map);
+    layer2.setMap(map);
+  }
+
+
+  function changeLayer(tableidselections) {
+    if (tableidselections == 3084017) {
+      if (document.getElementById("supermarkets").checked == true) {
+        if(layer1.getMap() == null) { layer1.setMap(map); }
+      }
+	
+      if (document.getElementById("supermarkets").checked == false) {
+        layer1.setMap(null);  /*layersetoff*/
+      }
+    }
+	
+    if (tableidselections == 1933726) {
+      if (document.getElementById("museums").checked == true) {
+        if(layer2.getMap() == null) { layer2.setMap(map); }
+      }
+	
+      if (document.getElementById("museums").checked == false) {
+        layer2.setMap(null); /*layersetoff*/
+      }
+    }
+  }
+</script>
+</head>
+
+<body onload="initialize()">
+  <div id="map_canvas" ></div>
+  <div id="checkboxes">
+    <form>
+      <input type="checkbox"
+        value="3084017"
+        id="supermarkets"
+        onclick="changeLayer(this.value);" checked="checked">
+        Supermarkets
+      </input>
+      <br />
+
+      <input type="checkbox"
+        value="1933726"
+        id="museums"
+        onclick="changeLayer(this.value);"checked="checked">
+        Museums
+      </input>
+      <br />
+    </form>
+  </div>
+</body>
+</html>
+

@@ -1,0 +1,31 @@
+Tom,
+
+Here is some main things from WRF workshop.
+
+1. A presentation compare WRF and MPAS verification:
+   In general, MPAS forecast is close to WRF forecast,
+   but WRF still perform slightly better than MPAS.
+
+2. There is a presentation about MPAS Four-Dimensional-Data-Assimilation (FDDA).
+   The presenter said he will share the source code with MPAS community.
+
+3. Lots of people are interested in WRF ensemble forecast,
+   but not so much work started in MPAS.
+
+4. Stan Posey presented some GPU work on WRF.
+   I talked with him later about MPAS work, he told me that some people at CISL/NCAR
+   is going to work with a bunch of graduate students from University of Wyoming to
+   work on GPU computation of MPAS. He is willing to share the results with MPAS
+   community.
+
+   I met Michael Duda, who attend a GPU computation tutorial early last week.
+   He knows the GPU work at CISL/NCAR, but not deeply involved.
+   As he is interested in MPAS GPU work, he is willing to work with us more
+   closely.
+
+If you want more info, please let me know.
+
+Thanks,
+
+Wei
+

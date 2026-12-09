@@ -1,0 +1,4 @@
+.../ngwx/config/... contains files that provide a common location for various scripts and apps to
+get references to paths, filenames, binary resources, control parameters, etc.
+
+Some items may be configured differently for Dev, Test_1..Test_n, Stage, Prod.

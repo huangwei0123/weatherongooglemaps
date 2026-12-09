@@ -1,0 +1,7 @@
+*.png filter=fat -crlf
+*.jpg filter=fat -crlf
+*.gx filter=fat -crlf
+*.so filter=fat -crlf
+*.rpm filter=fat -crlf
+*.tar filter=fat -crlf
+*.jar filter=fat -crlf

@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html>
+   <head>
+      <title>Control Panel</title>
+      <style>
+         html, body, #control-panel
+         {
+            height: 100%;
+            margin: 0;
+            padding: 0;
+         }
+      </style>
+
+      <script>
+         var zoom   = parent.frame[0].zoom_level;
+         var tile_x = parent.frame[0].tile_x;
+         var tile_y = parent.frame[0].tile_y;
+
+         function concat()
+         {
+            var first= document.getElementById("first").value;
+            var second = document.getElementById("second").value;
+            var result = document.getElementById("ZoomLevel");
+            result.innerText = first + " " + second;
+          //result.innerText = zoom + " " + tile_x;
+         }
+      </script>
+
+      <table border="1" style="width:100%">
+        <tr>
+          <td>Zoom</td>
+          <td>
+             <div id="ZoomLevel"></div>
+          </td> 
+        </tr>
+        <tr>
+          <td>Tile X</td>
+          <td>
+             <div id="TileX"></div>
+          </td> 
+        </tr>
+        <tr>
+          <td>Tile Y</td> 
+          <td>
+             <div id="TileY"></div>
+          </td> 
+        </tr>
+      </table>
+   </head>
+
+   <body>
+      <input type="text" id="first" value="hello">
+      <input type="text" id="second" value="world">
+      <button onclick="concat()">Concat</button>
+
+      <div id="control-panel">Show Info</div>
+   </body>
+</html>
+

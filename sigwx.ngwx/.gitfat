@@ -1,0 +1,3 @@
+[rsync]
+remote = wxtiles-dev.universalweather.rdn:/opt/git-fat/binRepo
+

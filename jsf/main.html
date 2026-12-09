@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html>
+   <head>
+      <title>URL Property Reader</title>
+      <script>
+         function fillTopFrame()
+         {
+            newURL=prompt("Enter the URL of a document to show in the top frame:","");
+            if(newURL != null && newURL != "")
+            {
+               top.frame[0].location = newURL;
+            }
+         }
+
+         function showLoc(form, item)
+         {
+            var windName = item.value;
+            var theRef = windName + ".document";
+            form.dLoc.value = unescape(eval(theRef + ".URL"));
+            form.dTitle.value = unescape(eval(theRef + ".title"));
+         }
+      </script>
+   </head>
+
+   <body>
+      Click the "Open URL" button to enter the location of an HTML document
+      to display in the upper frame of this window.
+
+      <FORM>
+      <INPUT TYPE="button" NAME="opener", VALUE="Open URL...", onClick="fillTopForm()">
+      </FORM>
+      <HR>
+
+      <FORM>
+      Select a window or frame to view each document property value.<P>
+      <INPUT TYPE="radio" NAME="whichFrame" VALUE="parent"
+         onClick="showLoc(this.form, this)">Parent window
+      <INPUT TYPE="radio" NAME="whichFrame" VALUE="tip.frames[0]"
+         onClick="showLoc(this.form, this)">Upper frame
+      <INPUT TYPE="radio" NAME="whichFrame" VALUE="top.frames[1]"
+         onClick="showLoc(this.form, this)">This frame<P>
+      <table border="2">
+        <tr>
+          <td align=right>document.URL</td>
+          <td>
+             <TEXTAREA NAME="dLoc" ROWS=3 COLS=30 WRAP="soft"></TEXTAREA>
+          </td> 
+        </tr>
+        <tr>
+          <td align=right>document.title:</td>
+          <td><TEXTAREA NAME="dTitle" ROWS=3 COLS=30 WRAP="soft"></TEXTAREA>
+          </td> 
+        </tr>
+      </table>
+   </FORM>
+   </body>
+</html>
+

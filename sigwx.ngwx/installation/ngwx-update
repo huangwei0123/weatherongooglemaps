@@ -1,0 +1,49 @@
+#!/bin/bash
+#########################################################################################
+# ngwx-update.sh - update the content of ngwx/bin/... et al for NGWx from local source.
+# Params:
+#	$1 full path of NGWx installation source (git repo clone named ngwx/installation).
+#
+# Details:
+#	*	Assumes target is at /opt/ngwx/... etc.
+
+shopt -s extglob
+
+ngwxGroup="ngwx"
+ngwxDefaultUser="www-data"
+ngwxDefaultGroup="www-data"
+
+if [[ -z "$(sudo echo true)" ]]; then
+	echo "Error:  installation script requires sudo access."
+	exit
+elif [[ ! -d $1 ]]; then
+	echo "Usage:  ./ngwx-update    path/to/ngwx/installation"
+	exit
+fi
+
+ngwxSourceRoot="${1%%+(/)}/"
+ngwxDestRoot="/opt/ngwx"
+
+#########################################################################################
+ngwxSourcePath="${ngwxSourceRoot}/bin"
+ngwxDestPath="${ngwxDestRoot}/bin/"
+echo "Updating $ngwxDestPath ..."
+sudo rsync -tcubrvh $ngwxSourcePath $ngwxDestPath
+sudo chown --recursive --no-dereference $ngwxDefaultUser:$ngwxDefaultGroup $ngwxDestPath
+sudo chmod --recursive u+rwX,g+rwXs $ngwxDestPath
+
+ngwxSourcePath="${ngwxSourceRoot}/lib"
+ngwxDestPath="${ngwxDestRoot}/lib/"
+echo "Updating $ngwxDestPath ..."
+sudo rsync -tcubrvh $ngwxSourcePath $ngwxDestPath
+sudo chown --recursive --no-dereference $ngwxDefaultUser:$ngwxDefaultGroup $ngwxDestPath
+sudo chmod --recursive u+rwX,g+rwXs $ngwxDestPath
+
+ngwxSourcePath="${ngwxSourceRoot}/config"
+ngwxDestPath="${ngwxDestRoot}/config/"
+echo "Updating $ngwxDestPath ..."
+sudo rsync -tcubrvh $ngwxSourcePath $ngwxDestPath
+sudo chown --recursive --no-dereference $ngwxDefaultUser:$ngwxDefaultGroup $ngwxDestPath
+sudo chmod --recursive u+rwX,g+rwXs $ngwxDestPath
+
+echo "Done!"

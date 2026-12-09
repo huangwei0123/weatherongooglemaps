@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Wei's Google Map Test</title>
+
+  <style>
+    html {
+      height: 100%;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      height: 100%;
+      margin: 0;
+      padding: 0;
+    }
+
+    #map_canvas {
+      height: 100%;
+    }
+
+    #checkboxes {
+      position: absolute;
+      top: 50px;
+      right: 10px;
+      font-family: 'arial', 'sans-serif';
+      font-size: 14px;
+      background-color: white;
+      border: 1px solid black;
+      padding: 10px 10px 0px 10px;
+    }
+  </style>
+
+//<script src="https://maps.googleapis.com/maps/api/js?v=3.exp&signed_in=true"></script>
+  <script type="text/javascript" src="http://maps.google.com/maps/api/js?sensor=false"></script>
+  <script src="file:///Users/weihuang/gm/sigwx/src/overlay.js"></script>
+
+  <script type="text/javascript">
+  //Source: http://www.geocodezip.com/insight-projects_com_pedc_A.html
+  //List with Fusion Tables. Upper layer must be the last one in the list.
+    var tableId2 = 1933726; // Brussels wind
+    var tableId1 = 3084017; // Brussels Turbulence
+
+    var layer1 = new google.maps.FusionTablesLayer(tableId1);
+    var layer2 = new google.maps.FusionTablesLayer(tableId2);
+
+    var map;
+
+    function initialize()
+    {
+      var myLatlng = new google.maps.LatLng(0, 0);
+      var mapOptions =
+      {
+        zoom: 2,
+        center: myLatlng,
+        mapTypeId: google.maps.MapTypeId.SATELLITE
+      //mapTypeId: google.maps.MapTypeId.ROADMAP
+      };
+
+      map = new google.maps.Map(document.getElementById('map_canvas'),
+                                mapOptions);
+
+    //Insert this overlay map type as the first overlay map type at
+    //position 0. Note that all overlay map types appear on top of
+    //their parent base map.
+      map.overlayMapTypes.insertAt(0, sigwxMapType);
+    //map.setMapTypeId(google.maps.MapTypeId.SATELLITE);
+
+      layer1.setMap(map);
+      layer2.setMap(map);
+    }
+
+    google.maps.event.addDomListener(window, 'load', initialize);
+
+    function changeLayer(tableidselections) {
+      if (tableidselections == 3084017) {
+        if (document.getElementById("turbulence").checked == true) {
+          if(layer1.getMap() == null) { layer1.setMap(map); }
+        }
+
+        if (document.getElementById("turbulence").checked == false) {
+          layer1.setMap(null);  /*layersetoff*/
+        }
+      }
+
+      if (tableidselections == 1933726) {
+        if (document.getElementById("wind").checked == true) {
+          if(layer2.getMap() == null) { layer2.setMap(map); }
+        }
+
+        if (document.getElementById("wind").checked == false) {
+          layer2.setMap(null); /*layersetoff*/
+        }
+      }
+    }
+  </script>
+</head>
+
+<body onload="initialize()">
+  <div id="map_canvas" ></div>
+  <div id="checkboxes">
+    <form>
+      <input type="checkbox"
+        value="3084017"
+        id="turbulence"
+        onclick="changeLayer(this.value);" checked="checked">
+        Turbulence
+      </input>
+      <br />
+
+      <input type="checkbox"
+        value="1933726"
+        id="wind"
+        onclick="changeLayer(this.value);"checked="checked">
+        Wind
+      </input>
+      <br />
+    </form>
+  </div>
+</body>
+</html>
+

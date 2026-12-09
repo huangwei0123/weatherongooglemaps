@@ -1,0 +1,82 @@
+--------------------------------------------------------------------------------
+REQUIRED PACKAGES:
+GraphicsMagick (install from CentOS yum repo)
+
+(Some of the boost libs are not *absolutely* required, but others are.  Do we need to parse down to sub-libs?)
+boost  (install from CentOS yum repo)
+boost-atomic  boost-chrono  boost-context  boost-date-time  boost-doc  boost-examples  boost-filesystem
+boost-graph  boost-iostreams  boost-math  boost-program-options  boost-python  boost-regex  boost-serialization
+boost-signals  boost-system  boost-test  boost-thread  boost-timer
+
+  NCAR COMMAND LANGUAGE - ncl binary 6.30 
+  (Please get the binary from the NCAR website and NOT the CentOS repo)  
+
+  NetCDF  Operators - nco-4.4.8  
+  ( please get the binary from nco.sf.net and NOT the CentOS repo)
+
+  dependencies:
+   netCDF library version 4.3.3.1 
+   hdf5-1.8.14
+   udunits2 
+   antlr-tool-2.7.7-30.el7.noarch
+   antlr-C++-2.7.7-30.el7.x86_64
+
+--------------------------------------------------------------------------------
+USEFUL packages for administrative work (installation, troubleshooting, etc.)
+ (install these from CentOS yum repo ...)
+dos2unix  unix2dos
+emacs
+firefox
+gedit  gedit-plugins
+git-gui
+gnome-system-monitor
+siege
+tmux  wemux  mosh
+xorg-x11-xauth  xorg-x11-apps
+
+--------------------------------------------------------------------------------
+PROBABLY NEEDED - not sure if packaged version is correct; possibly alternate source needed.
+
+ONLY IF NOT PROVIDED BY NCAR package mentioned above: ncl  ncl-debuginfo  ncl-examples  nco  ncview  netcdf  netcdf4-python
+
+python-devel  python-gudev  python-hwdata  python-psutil   (install from CentOS yum repo)
+
+--------------------------------------------------------------------------------
+UNKNOWN - not sure if these are needed or not ...
+(probably no need to install these explicitly.)
+(Look here first if something in ngwx is broken after fresh install)
+antlr-C++.x86_64  antlr-tool.noarch
+
+cairo-devel.x86_64
+
+gsl-devel.x86_64
+
+libcurl-devel.x86_64
+
+pcre-tools
+
+perl-DateTime.x86_64
+
+libjpeg-turbo-devel.x86_64
+
+libtidy  libtidy-devel
+
+libXaw-devel.x86_64
+libXmu-devel.x86_64
+libXt-devel.x86_64
+libzip-devel.x86_64
+
+--------------------------------------------------------------------------------
+NOT NEEDED - these need not be installed unless a dependency exists in required package(s) ...
+lighttpd
+nginx
+nodejs
+openblas
+openjpeg-devel.x86_64
+sqlite-devel
+tokyocabinet
+tokyocabinet-devel
+tree
+udunits2-devel.x86_64
+zlib-devel.x86_64
+zlib-static.x86_64

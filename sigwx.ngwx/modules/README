@@ -1,0 +1,4 @@
+.../ngwx/modules/... contains script-fragments, .jar files and similar that extend other code used by ngwx.
+Non-text files (e.g., *.jar) are not stored directly in the source code repo, but are stored using git-fat.
+Text files (e.g., *.ncl script-fragments) found in this folder ARE stored in the source code repo.
+

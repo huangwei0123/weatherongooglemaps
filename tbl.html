@@ -1,0 +1,29 @@
+<html>
+<head>
+<script type="text/javascript">
+function shift( )
+{
+    var tbl = document.getElementById("TBL");
+    var rows = tbl.getElementsByTagName("tr");
+    for ( var r = 0; r < rows.length; ++r )
+    {
+        var cells = rows[r].getElementsByTagName("td");
+        var temp = cells[0].innerHTML;
+        for ( var c = 0; c < cells.length-1; ++c )
+        {
+             cells[c].innerHTML = cells[c+1].innerHTML;
+        }
+        cells[cells.length-1].innerHTML = temp;
+    }
+}
+</script>
+</head>
+<body>
+<table id="TBL" border="1" cellpadding="5">
+<tr><td>ONE</td><td>TWO</td><td>THREE</td></tr>
+<tr><td>1.11</td><td>2.22</td><td>3.33</td></tr>
+</table>
+<input type="button" value="LEFT" onclick="shift();"/>
+</body>
+</html>
+

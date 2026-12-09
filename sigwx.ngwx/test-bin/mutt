@@ -1,0 +1,341 @@
+#!/usr/bin/python
+#import numpy as np, shutil as sh
+import os, sys, errno, time, argparse, re, calendar
+import datetime
+from datetime import date, timedelta
+#import subprocess, threading
+import psutil as pu
+import multiprocessing as mp
+import itertools as it
+from joblib import Parallel, delayed
+from os import path as path
+from time import gmtime
+'''
+Parameterizing the NCL scripts . . .
+z7_sub_tiles_z4.ncl		- individual tiles (via command-line params) at zoom 7
+tiles_prod_z5_1000.ncl	- global at FL=1000 at zoom 5
+tiles_prod_z7_1000_p2.ncl - global at FL=1000 at zoom 5, only FCH=12 (2 out of 6,12,18,24,30...)
+fchList = tiles_prod_z7_1000_p1.ncl ... tiles_prod_z7_1000_p10.ncl
+flList = tiles_prod_z7_100_p1.ncl ... tiles_prod_z7_1000_p1.ncl
+zoomList = tiles_prod_z0.ncl ... tiles_prod_z4.ncl ... tiles_prod_z7_1000_p1.ncl
+
+Figuring out ValidTime vs issue_time vs for_time vs run-time . . .
+GFS run-time = 00, 06, 12, 18
+...if you want data (or images) for ValidTime of 1800 on the same date as a given GFS run ...
+VT<today>1800 = RT00+FCH18 || RT06+FCH12 || RT12+FCH6
+
+For Winds, the issue_time (in prev-gen uwwgfx) is the run-time, and so fc_hour was added to specify a given VT.
+
+To-do:
+*   Extend NCL script parameterization . . .
+    *   Heat-map (and multiple products)
+    *   Contours (and multiple products)
+    *   Other???
+*   Review tile-on-demand NCL scripting; integrate with above?
+'''
+
+######################################################
+gfsDelayHours = 5 # Lag time between forecast run-time (aka initial time) and availability
+rHourList = [00, 06, 12, 18] # GFS forecast run-hour values
+
+zoomList = range(0,7)
+#zoomList = range(0,5)
+
+fcHourList = [06, 12, 18, 24, 30, 36, 42, 48, 54, 60, 66, 72]
+#fcHourList = [06, 12]
+
+FLP_Dict = dict({None: None, 'FL0':1000, 'FL40':850, 'FL100':700, 'FL140':600, 'FL180':500, 'FL240':400, 'FL300':300, 'FL340':250, 'FL390':200, 'FL450':150, 'FL530':100})
+FL_List =   [   'FL0',  'FL40', 'FL100', 'FL140', 'FL180', 'FL240', 'FL300', 'FL340', 'FL390', 'FL450', 'FL530']
+
+windDict = dict({'resolution': '0p50', 'FL_List': FL_List, 'scriptName': "wind_map_Zn_FHn_FLPn.ncl", 'gribName': "huh"})
+wind2Dict = dict({'resolution': '0p50', 'FL_List': ['FL240'], 'scriptName': "wind2_map_Zn_FHn_FLPn.ncl", 'gribName': "huh"})
+total_precipDict = dict({'resolution': '0p50', 'FL_List': [None], 'scriptName': "precip_map_Zn_FHn.ncl", 'gribName': "huh"})
+conv_precipDict = dict({'resolution': '0p50', 'FL_List': [None], 'scriptName': "precip_map_Zn_FHn.ncl", 'gribName': "huh"})
+fogDict = dict({'resolution': '0p50', 'FL_List': [None], 'scriptName': "fog_map_Zn_FHn.ncl", 'gribName': "huh"})
+turbulenceDict = dict({'resolution': '0p50', 'FL_List': FL_List, 'scriptName': "turbulence_map_Zn_FHn_FLPn.ncl", 'gribName': "huh"})
+surface_contoursDict = dict({'resolution': '0p50', 'FL_List': [None], 'scriptName': "surface_contours_map_Zn_FHn.ncl", 'gribName': "huh"})
+icingDict = dict({'resolution': '0p50', 'FL_List': FL_List, 'scriptName': "icing_map_Zn_FHn_FLPn.ncl", 'gribName': "huh"})
+
+epic_FL_List = [42, 144, 666]
+epicDict = dict({'resolution': '0p25', 'FL_List': epic_FL_List})
+
+#activeList = dict({'wind': windDict, 'epic': epicDict})
+productList = dict({'wind': windDict, 'wind2': wind2Dict, 'total_precip': total_precipDict, 'conv_precip': conv_precipDict, 'fog': fogDict, 'turbulence': turbulenceDict, 'surface_contours': surface_contoursDict, 'icing': icingDict})
+### @todo: icing requires wafs to get ICIP_P15_L100 GLL0_max variable; turbulence has missing value (0.0)?; fog, turb and icing need colormap corrections.  Possible issues with flightLevels.
+activeList = dict({'wind': windDict, 'wind2': wind2Dict, 'total_precip': total_precipDict, 'conv_precip': conv_precipDict, 'fog': fogDict, 'surface_contours': surface_contoursDict})
+#activeList = dict({'wind': windDict})
+
+ngwxBase = "/opt/ngwx"
+ngwxCacheBase = "/var/cache/ngwx"
+ngwxBinPath = path.join(ngwxBase, "bin")
+nclScriptPath = path.join(ngwxBase, "bin")
+gfsPath = path.join(ngwxCacheBase, "gfs_data")
+mapBasePath = path.join(ngwxCacheBase, "map-images")
+sliceBasePath = path.join(ngwxCacheBase, "sliced-images")
+#pubBasePath = path.join(ngwxCacheBase, "tmp-pub-tiles")
+pubBasePath = path.join(ngwxBase, "published-tiles")
+
+############
+# compute the "best" forecast run-hour from a given date-time ...
+def runHour(g=gmtime()):
+    hr = g.tm_hour
+    if (hr >= 22): rHr = 18
+    elif (hr >= 16): rHr = 12
+    elif (hr >= 10): rHr = 06
+    else: rHr = 00
+    return rHr
+
+############
+# convert an epoch-date and run-hour into a YYYYMMDDHH string ...
+def gmDateHour(g=gmtime(), h=runHour()):
+    gString = "{0:04}{1:02}{2:02}{3:02}".format(g.tm_year,g.tm_mon,g.tm_mday,h)
+#    print("gmDateHour::gString = {0}".format(gString))
+    return gString
+
+############
+# validate/convert a YYYYMMDDHH string as YYYYMMDDHH, with corrected run-hour ...
+def mkdatetime(datestr):
+    g = time.strptime(datestr, '%Y%m%d%H')
+    h = runHour(g=g)
+    gdh = gmDateHour(g=g, h=h)
+#    print("mkdatetime::gdh = {0}".format(gdh))
+    return gdh
+
+##############################################################################################################
+__prog__ = path.splitext(path.basename(__file__))[0]
+__version__ = "0.0.42-01"
+parser = argparse.ArgumentParser(prog=__prog__,
+    formatter_class=lambda prog: argparse.HelpFormatter(prog,max_help_position=42,width=120))
+parser.add_argument('grib2Name', nargs='?', help='name of grib2 data file')
+parser.add_argument('-d', '--dryrun', action='store_true', help="show command stream but don't execute it")
+parser.add_argument('-f', '--limit-fhour', nargs='+', type=int, help='limit processing to specified forecast-hour(s)')
+parser.add_argument('-g', '--gmtimestamp', type=int, help='force timestamp to specified epoch GMT value (e.g., 1430200800 for 2015-04-28 06:00')
+parser.add_argument('-j', '--limit-jobs', nargs='?', type=int, default=max(1,(pu.cpu_count()/4)), help='limit the number of parallel jobs')
+parser.add_argument('-k', '--keep-maps', action='store_true', help='retain map images after slicing into tiles')
+parser.add_argument('-l', '--limit-flevel', nargs='+', choices=FL_List, help='limit processing to specified flight-level(s)')
+parser.add_argument('-p', '--limit-product', nargs='+', help='limit processing to specified product(s)')
+parser.add_argument('-P', '--force-product', nargs='+', help='force processing of specified product(s), even if disabled by default')
+parser.add_argument('-q', '--quiet', action='store_true', help='silent as the grave')
+parser.add_argument('--skip-render', action='store_true', help='skip ncl rendering; attempt tile-slicing only')
+parser.add_argument('--skip-slicing', action='store_true', help='skip GraphicsMagick tile slicing')
+parser.add_argument('--skip-publish', action='store_true', help='skip tile publication to web server')
+parser.add_argument('-v', '--verbose', action='count', default=0, help='blather-on ...')
+parser.add_argument('-V', '--version', action='version', version='%(prog)s  (version {0})'.format(__version__), help='print version info.')
+parser.add_argument('-w', '--wxtime', type=mkdatetime, help='force processing to specified GFS date-Hr value, YYYYMMDD-HH (e.g., 20150428-06)')
+parser.add_argument('-z', '--limit-zoom', nargs='+', type=int, help='limit processing to specified zoom-level(s)')
+
+args = parser.parse_args()
+#print(args)
+grib2Name = args.grib2Name
+bDryRun = args.dryrun
+pfcHour = args.limit_fhour
+pGMTimestamp = args.gmtimestamp
+pwxTime = args.wxtime
+parallelJobCount = args.limit_jobs
+bKeepMaps = args.keep_maps
+pfcLevel = args.limit_flevel
+pProduct = args.limit_product
+pForceProduct = args.force_product
+bQuiet = args.quiet
+bSkipRender = args.skip_render
+bSkipSlicing = args.skip_slicing
+bSkipPublish = args.skip_publish
+bVerbose = args.verbose
+if (bVerbose): bQuiet = False
+pZoomLevel = args.limit_zoom
+
+print("using {0} CPU cores ...".format(parallelJobCount))
+
+##############################################################################################################
+
+'''
+def epochVal(g=gmtime()):
+    if (pEpoch != None): return pEpoch
+    gH = g.tm_hour
+    if (gH < 4): gH += 24
+    return (((gH -4) / 6) * 6 + 4)
+'''
+
+############
+# convert a YYYYMMDDHH string to epoch GMT value (e.g., 1430200800 for 2015-04-28 06:00') ...
+#def gmtimeVal(datestr=None):
+def gmtimeVal(datestr=None):
+#    print("gmtimeVal::datestr = {0}".format(datestr))
+#    datestr = "20150428-06"
+    if (datestr == None):
+        gfsStartDate = datetime.datetime.now() - timedelta(minutes=(gfsDelayHours * 60))
+        gfsStartHour = max([h for h in rHourList if h <= gfsStartDate.hour])
+        gfsStart = datetime.datetime.combine(gfsStartDate, datetime.time(gfsStartHour)).timetuple()
+    else:
+#        print("gmtimeVal::datestr = {0}".format(datestr))
+        gfsStart = time.strptime(datestr,'%Y%m%d%H')
+
+#    st = datestr or "{0}-{1}".format(time.strftime('%Y%m%d',gmtime()),runHour())
+#    print ("st = {0}".format(st))
+#    tv = calendar.timegm(time.strptime(st,'%Y%m%d-%H'))
+    tv = calendar.timegm(gfsStart)
+#    print("tv = {0}".format(tv))
+    return tv
+
+def mkdir_p(path):
+    try:
+        os.makedirs(path)
+    except OSError as exc: # Python >2.5
+        if exc.errno == errno.EEXIST and os.path.isdir(path):
+            pass
+        else: raise
+
+def pathFormat(basePath, pName, zoom, wxTime, fcHour, flightLevel):
+    pList = [basePath,pName]
+    pList.append("z_{0}".format(zoom))
+    pList.append("t_{0}".format(wxTime))
+    if (fcHour != None): pList.append("fh_{0}".format(fcHour))
+    if (flightLevel != None): pList.append("{0}".format(flightLevel))
+    nameTemplate = path.join(*pList)
+    return nameTemplate
+
+def mapNameFormat(pName, zoom, wxTime, fcHour, flightLevel=None):
+    pList = ["{0}_map".format(pName)]
+    pList.append("_z_{0}".format(zoom))
+    pList.append(".png")
+    nameTemplate = "".join(pList)
+    return nameTemplate
+
+def tileNameFormat(pName, zoom, wxTime=gmtimeVal(), fcHour=None, flightLevel=None):
+    pList = ["{0}_tile".format(pName)]
+    pList.append("_z_{0}".format(zoom))
+    pList.append("_n%d")
+    pList.append(".png")
+    nameTemplate = "".join(pList)
+    return nameTemplate
+    
+def pubNameFormat(pName, zoom, xVal, yVal, wxTime=gmtimeVal(), fcHour=None, flightLevel=None):
+    pList = ["{0}_tile".format(pName)]
+    pList.append("_x_{0}".format(xVal))
+    pList.append("_y_{0}".format(yVal))
+    pList.append("_z_{0}".format(zoom))
+    pList.append(".png")
+    nameTemplate = "".join(pList)
+    return nameTemplate
+    
+def renderMap(pName, gfsFile, nclFile, mapPath, zoom, wxTime=gmtimeVal(), fcHour=None, flightLevel=None, initCMD=None):
+    mapFile = path.join(mapPath, mapNameFormat(pName, zoom, wxTime, fcHour, flightLevel))
+    flPressure = FLP_Dict[flightLevel]
+    fcHourNum = fcHour or 0
+#    print("fcHour = {0}; gfsFile = {1}".format(fcHourNum, gfsFile))
+    nclCMD = "ncl -Q 'productName=\"{0}\"' 'inFile=\"{1}\"' 'outFile=\"{2}\"' 'flPressure=\"{3}\"' fcHour={4} zoomLevel={5} {6}".format(pName,gfsFile,mapFile,flPressure,fcHourNum,zoom,nclFile)
+    mCMD = '; '.join(filter(None, (initCMD, nclCMD)))
+    if (bVerbose): print(mCMD)
+    if (not bSkipRender and not bDryRun):
+        os.system(mCMD)
+        if (not bQuiet): sys.stdout.write('*') ; sys.stdout.flush()
+    return(mapFile)
+    
+def sliceMap(pName, mapFile, tilePath, zoom, wxTime=gmtimeVal(), fcHour=None, flightLevel=None, initCMD=None):
+    tileNameTemplate = path.join(tilePath, tileNameFormat(pName, zoom, wxTime, fcHour, flightLevel))
+    sliceCMD = "gm convert -crop 256x256 {0} +adjoin {1}".format(mapFile,tileNameTemplate)
+    mCMD = '; '.join(filter(None, (initCMD, sliceCMD)))
+    if (bVerbose): print(mCMD)
+    if (not bSkipSlicing and not bDryRun):
+        os.system(mCMD)
+        if (not bQuiet): sys.stdout.write('/') ; sys.stdout.flush()
+        if (not bKeepMaps):
+            try:
+                os.remove(mapFile)
+            except OSError:
+                print("Error while attempting to remove map-file {0}".format(mapFile))
+                pass
+
+def publishTiles(pName, tilePath, pubPath, zoom, wxTime=gmtimeVal(), fcHour=None, flightLevel=None, initCMD=None):
+    tileNameTemplate = path.join(tilePath, tileNameFormat(pName, zoom, wxTime, fcHour, flightLevel))
+    for yVal in range(0,2**zoom):
+        for xVal in range(0,2**zoom):
+            tileName = tileNameTemplate % ((yVal * 2**zoom) + xVal)
+            pubName = path.join(pubPath, pubNameFormat(pName, zoom, xVal, yVal, wxTime, fcHour, flightLevel))
+            if (bVerbose): print("moving [%s] to [%s]..." % (tileName, pubName))
+            if (not bSkipPublish and not bDryRun):
+                try:
+                    os.rename(tileName, pubName)
+#                   if (not bQuiet): sys.stdout.write('>') 
+                except OSError:
+                    print("Error while attempting to publish {0} as {1}".format(tileName, pubName))
+                    continue
+    sys.stdout.flush()
+    return
+
+# g() - "generator" ...
+def g():
+    pass
+
+# f() - "consumer" ...
+def multiSlice(pName, gfsRez, zoom, flightLevel, fcHour): # This is the function called in parallel with other instances.
+    if (grib2Name != None):
+        gfsFile = grib2Name
+    else:
+        gfsFile = path.join(gfsPath,"gfs.{0}.f{1:03d}.grib2".format(gfsRez,fcHour))
+#    print("gmtimestamp = {0}".format(pGMTimestamp))
+#    print("gmtimeVal() = {0}".format(gmtimeVal()))
+#    print("pwxTime = {0}".format(pwxTime))
+#    print("gmtimeVal(wxtime={0}) = {1}".format(pwxTime, gmtimeVal(datestr=pwxTime)))
+    f_time = pGMTimestamp or gmtimeVal(datestr=pwxTime)
+#    print("f_time = {0}".format(f_time))
+    mapPath = pathFormat(mapBasePath, pName,zoom,f_time,fcHour,flightLevel)
+    if (not bDryRun): mkdir_p(mapPath)
+    tilePath = pathFormat(sliceBasePath, pName+"_tile", zoom, f_time, fcHour, flightLevel)
+    if (not bDryRun): mkdir_p(tilePath)
+    pubPath = pathFormat(pubBasePath, pName+"_tile", zoom, f_time, fcHour, flightLevel)
+    if (not bDryRun): mkdir_p(pubPath)
+    nclFile = path.join(nclScriptPath, activeList[pName]['scriptName'])
+    ngwxInitCMD = "source {0}".format(path.join(ngwxBinPath,"ngwxvars.sh"))
+    mapFile = renderMap(pName, gfsFile, nclFile, mapPath, zoom, wxTime=f_time, fcHour=fcHour, flightLevel=flightLevel, initCMD=ngwxInitCMD)
+    sliceMap(pName, mapFile, tilePath, zoom, wxTime=f_time, fcHour=fcHour, flightLevel=flightLevel, initCMD=ngwxInitCMD)
+    publishTiles(pName, tilePath, pubPath, zoom, wxTime=f_time, fcHour=fcHour, flightLevel=flightLevel, initCMD=ngwxInitCMD)
+    return
+
+##############################################################################################################
+if __name__ == '__main__':
+    os.nice(20) # Be VERY nice!
+
+    ### User-specified grib2 file overrides input selection, rez, fcHourList ...
+    if (grib2Name != None):
+        if (not path.isfile(grib2Name)): sys.exit(2)
+        m = re.search('/*gfs[^/]*\.([0-2]p[0-5][0-5])\.[^/]*([0-9][0-9])\.grib2$', grib2Name)
+        rez = m.group(1)
+        fcHourList = m.group(2)
+        if (bVerbose): print("Grib2 file specifies resolution ({0}), fcHour ({1}).".format(rez, fcHourList))
+
+    if (pForceProduct != None):
+        activeList = dict()
+        for pfName in pForceProduct:
+            activeList[pfName] = productList[pfName]
+    elif (pProduct != None):
+        for pName in list(activeList):
+            if (pName not in pProduct): del activeList[pName]
+
+#    print("pProduct = {0}; pForceProduct = {1}".format(pProduct, pForceProduct))
+#    print(activeList)
+
+
+    fcList = (pfcHour or fcHourList)
+    zList = (pZoomLevel or zoomList)
+#    params = it.product([pn for pn in activeList], [activeList[pn]]['resolution'], zList, (pfcLevel or [activeList[pn]]['FL_List']), fcList)
+
+##    params = it.product([pn for pn in activeList], zList, (pfcLevel or [pfl for pfl in activeList[pn]['FL_List']]), fcList)
+    params = it.product([pn for pn in activeList], zList, fcList)
+    print("pxparams = {0}".format([p for p in params]))
+
+    '''
+    for pName in activeList:
+        prod = activeList[pName]
+#        if (pProduct != None and pName not in pProduct): continue
+        flList = (pfcLevel or prod['FL_List'])
+        fcList = (pfcHour or fcHourList)
+        zList = (pZoomLevel or zoomList)
+        rez = prod['resolution']
+#        params = it.product(zList, flList, fcList)
+        params = it.product([pName], [rez], zList, flList, fcList)
+        print("params = {0}".format([p for p in params]))
+#        Parallel (n_jobs=parallelJobCount) (delayed(multiSlice)(pName, rez, *p) for p in params)
+    '''
+    print("\n* * * * *  Done!  * * * * *\n")
+    sys.exit(0)

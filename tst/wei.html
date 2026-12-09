@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta name="viewport" content="initial-scale=1.0, user-scalable=no">
+    <meta charset="utf-8">
+    <title>Adding a Custom Overlay</title>
+    <style>
+      html, body, #map-canvas {
+        height: 100%;
+        margin: 0;
+        padding: 0;
+      }
+    </style>
+
+    <script src="https://maps.googleapis.com/maps/api/js?v=3.exp&signed_in=true"></script>
+
+<script text='text/javascript'>
+var prt_str;
+
+function tile2long(x,z)
+{
+   return (x/Math.pow(2,z)*360-180);
+}
+
+function tile2lat(y,z)
+{
+   var n=Math.PI-2*Math.PI*y/Math.pow(2,z);
+   return (180/Math.PI*Math.atan(0.5*(Math.exp(n)-Math.exp(-n))));
+}
+
+function compute_latlon(zoom_level)
+{
+   var nx = Math.pow(2, zoom_level);
+   var ny = nx;
+
+   var tx = 0;
+   var ty = 0;
+   var nt = 0;
+
+   var lon = new Array(nx+1);
+   var lat = new Array(ny+1);
+
+   var clon = 0.0;
+   var clat = 0.0;
+
+   var ll_info = new Object();
+
+   prt_str = 'Zoom Level: ' + zoom_level + '<br>';
+   prt_str += 'nx = ' + nx + ', ny = ' + ny + '<br>';
+
+   for(tx = 0; tx < nx; ++tx)
+      lon[tx] = tile2long(tx, zoom_level);
+   for(ty = 0; ty < ny; ++ty)
+      lat[ty] = tile2lat(ty, zoom_level);
+
+   lon[nx] = 2.0*lon[nx-1] - lon[nx-2];
+   lat[ny] = 2.0*lat[ny-1] - lat[ny-2];
+
+   for(ty = 0; ty < ny; ++ty)
+   {
+      prt_str += '<p>'
+      clat = 0.5*(lat[ty] + lat[ty+1]);
+      for(tx = 0; tx < nx; ++tx)
+      {
+         clon = 0.5*(lon[tx] + lon[tx+1]);
+         prt_str += 'Tile ' + nt + ': tx = ' + tx + ', ty = ' + ty;
+         prt_str += ', lon = ' + clon + ', lat = ' + clat + '<br>';
+         ++nt;
+      }
+      prt_str += '</p>'
+   }
+
+   ll_info.zoom_level = zoom_level;
+   ll_info.nx = nx;
+   ll_info.ny = ny;
+   ll_info.lat = lat;
+   ll_info.lon = lon;
+
+   return ll_info;
+}
+
+var latlon_info = compute_latlon(3);
+
+//document.write(prt_str);
+
+function check_ll_info(latlon_info)
+{
+   var zoom_level = latlon_info.zoom_level;
+   var nx = latlon_info.nx;
+   var ny = latlon_info.ny;
+
+   var tx = 0;
+   var ty = 0;
+   var nt = 0;
+
+   var lon = latlon_info.lon;
+   var lat = latlon_info.lat;
+
+   var clon = 0.0;
+   var clat = 0.0;
+
+   prt_str = 'check_ll_info:<br>';
+   prt_str += 'Zoom Level: ' + zoom_level + '<br>';
+   prt_str += 'nx = ' + nx + ', ny = ' + ny + '<br>';
+
+   for(tx = 0; tx < nx; ++tx)
+      lon[tx] = tile2long(tx, zoom_level);
+   for(ty = 0; ty < ny; ++ty)
+      lat[ty] = tile2lat(ty, zoom_level);
+
+   lon[nx] = 2.0*lon[nx-1] - lon[nx-2];
+   lat[ny] = 2.0*lat[ny-1] - lat[ny-2];
+
+   for(ty = 0; ty < ny; ++ty)
+   {
+      prt_str += '<p>'
+      clat = 0.5*(lat[ty] + lat[ty+1]);
+      for(tx = 0; tx < nx; ++tx)
+      {
+         clon = 0.5*(lon[tx] + lon[tx+1]);
+         prt_str += 'Tile ' + nt + ': tx = ' + tx + ', ty = ' + ty;
+         prt_str += ', lon = ' + clon + ', lat = ' + clat + '<br>';
+         ++nt;
+      }
+      prt_str += '</p>'
+   }
+}
+
+check_ll_info(latlon_info);
+//document.write(prt_str);
+
+// [START region_initialization]
+// This example creates a custom overlay called WeatherOverlay, containing
+// a U.S. Geological Survey (Weather) image of the relevant area on the map.
+
+// Set the custom overlay object's prototype to a new instance
+// of OverlayView. In effect, this will subclass the overlay class.
+// Note that we set the prototype to an instance, rather than the
+// parent class itself, because we do not wish to modify the parent class.
+
+var overlay;
+WeatherOverlay.prototype = new google.maps.OverlayView();
+
+// Initialize the map and the custom overlay.
+
+function initialize()
+{
+   var zoom_level = latlon_info.zoom_level;
+   var nx = latlon_info.nx;
+   var ny = latlon_info.ny;
+
+   var tx = 0;
+   var ty = 0;
+   var nt = 0;
+
+   var lon = latlon_info.lon;
+   var lat = latlon_info.lat;
+
+   var clon = 0.0;
+   var clat = 0.0;
+
+   prt_str = 'check_ll_info in initialize:<br>';
+   prt_str += 'Zoom Level: ' + zoom_level + '<br>';
+   prt_str += 'nx = ' + nx + ', ny = ' + ny + '<br>';
+
+   for(ty = 0; ty < ny; ++ty)
+   {
+      prt_str += '<p>'
+      clat = 0.5*(lat[ty] + lat[ty+1]);
+      for(tx = 0; tx < nx; ++tx)
+      {
+         clon = 0.5*(lon[tx] + lon[tx+1]);
+         prt_str += 'Tile ' + nt + ': tx = ' + tx + ', ty = ' + ty;
+         prt_str += ', lon = ' + clon + ', lat = ' + clat + '<br>';
+         ++nt;
+      }
+      prt_str += '</p>'
+   }
+
+ //var mapOptions =
+ //{
+ //   zoom: 11,
+ //   center: new google.maps.LatLng(62.323907, -150.109291),
+ //   mapTypeId: google.maps.MapTypeId.SATELLITE
+ //};
+
+   tx = 0;
+   ty = 0;
+
+   clat = 0.5*(lat[ty] + lat[ty+1]);
+   clon = 0.5*(lon[tx] + lon[tx+1]);
+
+   var mapOptions =
+   {
+      zoom: zoom_level,
+      center: new google.maps.LatLng(clat, clon),
+      mapTypeId: google.maps.MapTypeId.SATELLITE
+   };
+
+   var map = new google.maps.Map(document.getElementById('map-canvas'), mapOptions);
+
+ //var swBound = new google.maps.LatLng(62.281819, -150.287132);
+ //var neBound = new google.maps.LatLng(62.400471, -150.005608);
+   var swBound = new google.maps.LatLng(lat[ty+1], lon[tx]);
+   var neBound = new google.maps.LatLng(lat[ty], lon[tx+1]);
+   var bounds = new google.maps.LatLngBounds(swBound, neBound);
+
+ //The photograph is courtesy of the U.S. Geological Survey.
+   var srcImage = 'https://developers.google.com/maps/documentation/javascript/';
+   srcImage += 'examples/full/images/talkeetna.png';
+
+ //The custom WeatherOverlay object contains the Weather image,
+ //the bounds of the image, and a reference to the map.
+   overlay = new WeatherOverlay(bounds, srcImage, map);
+}
+// [END region_initialization]
+
+// [START region_constructor]
+/** @constructor */
+function WeatherOverlay(bounds, image, map)
+{
+ //Initialize all properties.
+   this.bounds_ = bounds;
+   this.image_ = image;
+   this.map_ = map;
+
+ //Define a property to hold the image's div. We'll
+ //actually create this div upon receipt of the onAdd()
+ //method so we'll leave it null for now.
+   this.div_ = null;
+
+ //Explicitly call setMap on this overlay.
+   this.setMap(map);
+}
+// [END region_constructor]
+
+// [START region_attachment]
+/**
+ * onAdd is called when the map's panes are ready and the overlay has been
+ * added to the map.
+ */
+WeatherOverlay.prototype.onAdd = function()
+{
+   var div = document.createElement('div');
+   div.style.borderStyle = 'none';
+   div.style.borderWidth = '0px';
+   div.style.position = 'absolute';
+
+ //Create the img element and attach it to the div.
+   var img = document.createElement('img');
+   img.src = this.image_;
+   img.style.width = '100%';
+   img.style.height = '100%';
+   img.style.position = 'absolute';
+   div.appendChild(img);
+
+   this.div_ = div;
+
+ //Add the element to the "overlayLayer" pane.
+   var panes = this.getPanes();
+   panes.overlayLayer.appendChild(div);
+};
+// [END region_attachment]
+
+// [START region_drawing]
+WeatherOverlay.prototype.draw = function()
+{
+ //We use the south-west and north-east
+ //coordinates of the overlay to peg it to the correct position and size.
+ //To do this, we need to retrieve the projection from the overlay.
+   var overlayProjection = this.getProjection();
+
+ //Retrieve the south-west and north-east coordinates of this overlay
+ //in LatLngs and convert them to pixel coordinates.
+ //We'll use these coordinates to resize the div.
+   var sw = overlayProjection.fromLatLngToDivPixel(this.bounds_.getSouthWest());
+   var ne = overlayProjection.fromLatLngToDivPixel(this.bounds_.getNorthEast());
+
+ //Resize the image's div to fit the indicated dimensions.
+   var div = this.div_;
+   div.style.left = sw.x + 'px';
+   div.style.top = ne.y + 'px';
+   div.style.width = (ne.x - sw.x) + 'px';
+   div.style.height = (sw.y - ne.y) + 'px';
+};
+// [END region_drawing]
+
+// [START region_removal]
+// The onRemove() method will be called automatically from the API if
+// we ever set the overlay's map property to 'null'.
+WeatherOverlay.prototype.onRemove = function()
+{
+   this.div_.parentNode.removeChild(this.div_);
+   this.div_ = null;
+};
+// [END region_removal]
+
+google.maps.event.addDomListener(window, 'load', initialize);
+
+//document.write(prt_str);
+
+</script>
+</head>
+
+<body>
+    <div id="map-canvas"></div>
+</body>
+
+</html>
+

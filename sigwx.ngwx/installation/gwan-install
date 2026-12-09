@@ -1,0 +1,137 @@
+#!/bin/bash
+#########################################################################################
+# gwan-install.sh - install an instance of gwan from one of:
+#	*	A .bz2 file (which will be bunzipped with the .tar file left afterward).
+#	*	A .tar file.
+#	*	An existing G-WAN installation path to be cloned.
+#
+# Params:
+#	$1 full path of gwan installation package filename.
+#
+# Details:
+#	*	Assumes target is a version-named directory under the current folder.
+#	*	Moves the installation-default configuration to _nnn.nnn.nnn.nnn/...
+#		to disable that configuration (but retain example scripts, etc.).
+#	*	Copies the currently-active configuration into the new installation.
+#	*	Updates the gwan-active symbolic link to point to the new installation.
+
+ngwxGroup="ngwx"
+gwDefaultUser="www-data"
+gwDefaultGroup="www-data"
+gwActivePath="./gwan-active"
+
+echo $1
+
+if [[ -z "$(sudo echo true)" ]]; then
+	echo "Error:  installation script requires sudo access."
+	exit
+elif [[ ! -e $1 ]]; then
+	echo "Usage:  ./gwan-install.sh    gwan.bz2 | gwan.tar | existing/gwan/path"
+	exit
+fi
+
+gwSourcePath=$1
+
+if [[ -d $gwSourcePath ]]; then
+#########################################################################################
+	# Install as a copy from existing installation ...
+	gwSourceFile="${gwSourcePath##*/}"
+	gwDestPath="./${gwSourceFile}"
+	if [[ -d $gwDestPath ]]; then
+		echo "Error:  destination path already exists [$gwDestPath]."
+		exit
+	fi
+	echo "Creating new installation from existing $gwSourcePath ... "
+	sudo cp -R $gwSourcePath .
+else
+#########################################################################################
+	# Install from tarball installation package ...
+	gwBzipFile=$(basename "$gwSourcePath")
+	gwSourceExt="${gwSourcePath##*.}"
+	############
+	# bunzip, if needed ...
+	if [[ $gwSourceExt == "bz2" ]]; then
+		sudo bunzip2 $gwSourcePath
+		gwSourcePath="${gwSourcePath%.*}"
+		gwSourceExt="${gwSourcePath##*.}"
+		gwSourceLocation=$(dirname "$gwSourcePath")
+		sudo chown --reference=$gwSourceLocation $gwSourcePath
+	fi
+
+	############
+	# Make sure we see the tar file, and have a clear destination ...
+	gwSourceFile="${gwSourcePath##*/}"
+	gwDestPath="./${gwSourceFile%.*}"
+	if [[ ! -f $gwSourcePath ]]; then
+		echo "Error:  cannot find tar file [$gwSourcePath]."
+		exit
+	elif [[ ! $gwSourceExt == "tar" ]]; then
+		echo "Error:  looking for tar file but found [$gwSourcePath]."
+		exit
+	elif [[ -d $gwDestPath ]]; then
+		echo "Error:  destination path already exists [$gwDestPath]."
+		exit
+	fi
+
+	############
+	# un-tar into the current path ...
+	sudo tar -xvf $gwSourcePath
+
+fi
+#########################################################################################
+# Prepare the new installation ...
+############
+# Make sure we see new installation path ...
+if [[ ! -d $gwDestPath ]]; then
+	echo "Error:  cannot find G-WAN installation at path [$gwSourcePath]."
+	exit
+fi
+
+############
+# Check for default G-WAN (and ngwx) user & group (www.data; see http://gwan.com/faq#403 ) ...
+if [[ "$(sudo cut -d: -f1 /etc/group | grep -o $ngwxGroup)" != "$ngwxGroup" ]]; then
+	echo "Info:  creating NGWx group [$ngwxGroup]."
+	sudo groupadd $ngwxGroup
+fi
+if [[ "$(sudo cut -d: -f1 /etc/group | grep -o $gwDefaultGroup)" != "$gwDefaultGroup" ]]; then
+	echo "Info:  creating default G-WAN group [$gwDefaultGroup]."
+	sudo groupadd $gwDefaultGroup
+fi
+if [[ "$(sudo cut -d: -f1 /etc/passwd | grep -o $gwDefaultUser)" != "$gwDefaultUser" ]]; then
+	echo "Info:  creating default G-WAN user [$gwDefaultUser]."
+	sudo useradd --gid $gwDefaultGroup --groups $ngwxGroup $gwDefaultUser
+fi
+
+############
+# Add current user to NGWx and G-WAN groups (?) ...
+if [[ "$(groups | grep -o $ngwxGroup)" != "$ngwxGroup" ]]; then
+	echo "Info:  adding $USER to NGWx group [$ngwxGroup]."
+	sudo usermod -aG $ngwxGroup $USER
+fi
+if [[ "$(groups | grep -o $gwDefaultGroup)" != "$gwDefaultGroup" ]]; then
+	echo "Info:  adding $USER to G-WAN group [$gwDefaultGroup]."
+	sudo usermod -aG $gwDefaultGroup $USER
+fi
+
+#########################################################################################
+# Configure the new installation (using previously-active installation, if available) ...
+echo "Info:  disabling 0.0.0.0 configurations included with installation."
+sudo find -H $gwDestPath -maxdepth 1 -type d -regextype posix-extended -regex "$gwDestPath/0\.0\.0\.0[^/]*\$" -exec bash -c 'mv -nv $0 ${0/\/\0\./\/_\0\.}' {} \;
+############
+if [[ ! -d $gwActivePath ]]; then
+	echo "Info:  no active G-WAN installation exists; marking new installation as active."
+else
+	echo "Info:  copying configuration from previous active installation [$gwActivePath]."
+	sudo find -H $gwActivePath -maxdepth 1 -type d -regextype posix-extended -regex "$gwActivePath/[0-9]+\.[0-9]+\.[0-9]+\.[0-9][^/]*\$" -exec cp -R {} $gwDestPath \;
+	echo "Info:  updating gwan-active link [$gwDestPath]."
+	sudo rm -f ./gwan-active
+fi
+sudo ln -s $gwDestPath ./gwan-active
+
+############
+# Set the file ownerships and permissions (see http://gwan.com/faq#404 ) ...
+echo "Setting file ownerships and permissions ..."
+sudo chown --recursive --no-dereference $gwDefaultUser:$gwDefaultGroup $gwDestPath
+sudo chmod --recursive u+rwX,g+rwXs $gwDestPath
+
+echo "Done!"

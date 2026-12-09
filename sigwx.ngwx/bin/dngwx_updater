@@ -1,0 +1,24 @@
+#!/bin/bash
+
+source /opt/ngwx/bin/ngwxvars.sh
+
+echo "$(date):  Downloading GFS data ...." >> /var/log/ngwx/dngwx_updater.log
+#/opt/ngwx/bin/getGFS --background --skip-download >> /var/log/ngwx/getGFS.log
+#/opt/ngwx/bin/getGFS --background  >> /var/log/ngwx/getGFS.log
+######################################################/opt/ngwx/bin/getGFS --stepwise --quiet >> /var/log/ngwx/getGFS.log
+#echo "$(date):  GFS download completed." >> /var/log/ngwx/dngwx_updater.log
+
+#echo "$(date):  Plotting weather graphics (maps); slicing tiles ...." >> /var/log/ngwx/dngwx_updater.log
+#echo "$(date):  Plotting weather graphics (maps); slicing tiles ...." >> /var/log/ngwx/multiTiler.log
+#/opt/ngwx/bin/multiTiler -j 20 >> /var/log/ngwx/multiTiler.log
+#echo "$(date):  Graphics plotting completed." >> /var/log/ngwx/dngwx_updater.log
+#echo "$(date):  Graphics plotting completed." >> /var/log/ngwx/multiTiler.log
+
+# Henry 4-7-2015
+
+# download grib data
+/opt/ngwx/bin/getGFS --stepwise  --skip-processing >> /var/log/ngwx/getGFS.log
+# convert to netcdf
+/opt/ngwx/bin/runGrib2Netcdf.sh $( ls -t /var/cache/ngwx/gfs_data/gfs.0p50.r[0-9]*.f042.grib2 | head -1) >>/var/log/ngwx/runGrib2Netcdf.log 2>&1 
+# process data
+/opt/ngwx/bin/getGFS --stepwise  --skip-download >> /var/log/ngwx/getGFS.log

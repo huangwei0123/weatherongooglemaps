@@ -1,0 +1,15 @@
+#!/bin/bash
+
+source /opt/ngwx/bin/ngwxvars.sh
+
+echo "$(date):  Downloading GFS data ...." >> /var/log/ngwx/dngwx_updater.log
+#/opt/ngwx/bin/getGFS --background --skip-download >> /var/log/ngwx/getGFS.log
+#/opt/ngwx/bin/getGFS --background  >> /var/log/ngwx/getGFS.log
+/opt/ngwx/bin/getGFS --stepwise --quiet >> /var/log/ngwx/getGFS.log
+#echo "$(date):  GFS download completed." >> /var/log/ngwx/dngwx_updater.log
+
+#echo "$(date):  Plotting weather graphics (maps); slicing tiles ...." >> /var/log/ngwx/dngwx_updater.log
+#echo "$(date):  Plotting weather graphics (maps); slicing tiles ...." >> /var/log/ngwx/multiTiler.log
+#/opt/ngwx/bin/multiTiler -j 20 >> /var/log/ngwx/multiTiler.log
+#echo "$(date):  Graphics plotting completed." >> /var/log/ngwx/dngwx_updater.log
+#echo "$(date):  Graphics plotting completed." >> /var/log/ngwx/multiTiler.log

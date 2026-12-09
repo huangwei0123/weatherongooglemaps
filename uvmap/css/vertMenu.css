@@ -1,0 +1,66 @@
+html {
+    font-family: sans-serif;
+    -webkit-text-size-adjust: 100%;
+    -ms-text-size-adjust: 100%
+}
+
+.panel-body {
+   position: relative;
+
+}
+#vert_OuterDiv {
+  position: absolute;
+  width: 200px;
+	height: auto;
+  right: 4%;
+  top: 0;
+}
+
+#menu_div_v {
+	/*width: auto;*/
+	width: 240px;
+	height: auto; 
+	border : 1px solid #dfdfdf;
+
+}
+#main-menu-v {
+	padding-left: 0px;
+ 
+  z-index: 9999;
+  margin-top: 0px;
+  margin-bottom: 0px;
+  border-bottom: none;
+}
+
+li.layer-group {
+	border-bottom: 1px solid #dfdfdf;
+	list-style: none;
+	padding: 10px 0px 10px 10px;
+   font-weight: 400;
+}
+
+li.layer-group a {
+	text-decoration: none;
+	display:block;
+}
+
+.icon-place {
+  display: inline-block;
+  position: relative;
+  background: url('../img/icons-sprite.png') 0 0 no-repeat
+}
+
+li a span.icon-place {
+	background-position: -1px -394px;
+  bottom: 1px;
+  width: 10px;
+  height: 6px;
+  margin-right: 5px;
+    
+}
+
+.list-unstyled {
+	padding-left: 0;
+  list-style: none
+}
+

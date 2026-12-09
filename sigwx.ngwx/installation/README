@@ -1,0 +1,103 @@
+Make notes here to keep track of how ngwx will be installed in staging and production.
+
+NOTE:  File locations are based on FHS (see http://refspecs.linuxfoundation.org/fhs.shtml).  The steps below are written as the actual commands so that they can be pasted on the command-line, assuming cwd is the installation folder where this README file is located.
+
+/opt/ngwx					- base folder for permanent / required ngwx app content
+/opt/ngwx/bin				- binaries, shell scripts, python scripts ...
+/opt/ngwx/bin/scripts		- NCL scripts, NetCDF scripts and similar
+/opt/ngwx/config			- parameter files for various tasks
+/opt/ngwx/lib				- .a, .lib, .so and similar
+/opt/ngwx/modules			- .jar, NCL script-fragments and similar
+
+/opt/ngwx/published-tiles	- base folder for weather tile graphics
+/opt/ngwx/published-maps	- symlink to base folder for initial rendered images - "maps" - prior to their being split into tiles
+
+/var/cache/ngwx				- base folder for transient app data
+### @todo: describe folder under /var/cache/ngwx
+
+/opt/gwan					- base folder for permanent / required gwan content
+### @todo: describe folder under /opt/gwan
+
+/var/log/ngwx				- base folder for ngwx-related log files (except G-WAN)
+
+########################################################
+# Package installation ...
+#yum install (see list of required packages: yum-package-list.txt)
+
+sudo sh -c 'easy_install argparse; easy_install joblib; easy_install psutil'
+
+########################################################
+# Configure OS limits and disable Firewall ...
+sudo sh -c 'service firewalld stop; chkconfig firewalld off'
+# ... or maybe ...
+sudo sh -c 'systemctl stop firewalld.service; systemctl disable firewalld.service'
+
+sudo sh -c 'cp -vu ./slash/etc/sysctl.d/gwan.conf /etc/sysctl.d/'
+sudo sh -c 'cp -vu ./slash/etc/security/limits.d/gwan.conf /etc/security/limits.d/'
+sudo sh -c 'ulimit -HSn 200000'
+sudo sh -c 'sysctl -p /etc/sysctl.conf'
+
+xfs_growfs -m 30 /  # may need even more.  Due to bug in xfs, need to remount ...
+mount -o remount,inode64,noquota,rw /dev/xvda1
+
+##########################################################################################################################
+### FOR G-WAN Installation, should use the ngwx/installation/gwan-install script instead of the steps below.  Probably.
+########################################################
+# Install G-WAN server ...
+# Assumes gwan v4.12.31 is in /root/kits...
+sudo sh -c "mkdir -p /opt/gwan/v4.12.31"
+sudo sh -c "cp -R /root/kits/v4.12.31 /opt/gwan/"
+sudo sh -c "ln -s /opt/gwan/v4.12.31 /opt/gwan/gwan-active"
+sudo sh -c "groupadd www-data; useradd -g www-data www-data"
+sudo sh -c "chown -R www-data:www-data /opt/gwan"
+# libs required by gwan ...
+sudo sh -c "yum install libtidy libtidy-devel sqlite-devel tokyocabinet"
+
+########################################################
+# Create installation paths; copy the installation bits over ...
+### @note: The 172.16.16.91 path below should probably be 0.0.0.0 for AWS installations.
+sudo sh -c "mkdir -p /opt/ngwx/{bin/scripts,config,lib,published-tiles} /var/log/ngwx /var/cache/ngwx/{gfs_data, map-images, sliced-images, gfs_data, gfs_nc_data, gfs_nc_data_exp, radar_data} "
+
+sudo sh -c "cp ../bin/*  /opt/ngwx/bin/"
+sudo sh -c "cp ./slash/etc/profile.d/local-bin.sh /etc/profile.d/"
+##########################################################################################################################
+
+# Remember to install NCL and configure the env NCARG_ROOT to the right place...
+# ln -s /usr/bin /opt/ngwx/ncl 
+
+# Assumes host has IP address of 172.16.16.91 ...
+sudo sh -c "cp ./slash/opt/gwan/0.0.0.0\:80/#0.0.0.0/csp/*.cpp /opt/gwan/v4.12.26/172.16.16.91\:80/#0.0.0.0/csp/"
+sudo sh -c "cp ./slash/opt/gwan/0.0.0.0\:80/#0.0.0.0/handlers/*.c /opt/gwan/v4.12.26/172.16.16.91\:80/#0.0.0.0/handlers/"
+sudo sh -c "ln -s /opt/ngwx/published-tiles /opt/gwan/v4.12.26/172.16.16.91\:80/#0.0.0.0/www/tiles"
+sudo sh -c "ln -s /var/cache/ngwx/map-images /opt/gwan/gwan-active/0.0.0.0\:80/#0.0.0.0/www.maps"
+sudo sh -c "ln -s /var/cache/ngwx/map-images /opt/ngwx/published-maps"
+
+########################################################
+# COPY a set of .json key files into each product-layer top-level folder ...
+# COPY the config file(s) into /opt/ngwx/config ...
+# COPY utilities.so (may need to build from source) to /opt/ngwx/lib
+# COPY toolsUI-4.6.jar (may need to download) to /opt/ngwx/lib
+########################################################
+
+########################################################
+# Launch G-WAN server ...
+sudo sh -c "/opt/gwan/v4.12.26/gwan -d -w 12"
+# Remember to configure gwan to start automagically at boot time....
+# Example script:  http://gwan.com/faq#service
+sudo sh -c "cp ngwx/installation/slash/etc/init.d/gwan /etc/init.d/""
+sudo sh -c "chmod 755 /etc/init.d/gwan"
+sudo sh -c "chkconfig --add gwan"
+sudo sh -c "service gwan start"
+
+
+########################################################
+# Do this last so that everything is in place before the first cron job kicks off ...
+sudo sh -c "cp ./slash/etc/cron.d/ngwxCron /etc/cron.d/"
+
+####################################################
+# Okay, the previous one wasn't quite "last" . . .
+# For now, also setup nginx, just to hedge our bets.
+#sudo sh -c "mkdir -p /usr/share/nginx/www/data/images"
+#sudo sh -c "ln -s /opt/ngwx/published-tiles /usr/share/nginx/www/tiles"
+# sudo sh -c "cp ./slash/etc/nginx/conf.d/default.conf /etc/nginx/conf.d/"
+

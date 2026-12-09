@@ -1,0 +1,21 @@
+https://developers.google.com/maps/documentation/javascript/examples/maptype-base
+
+http://www.imagemagick.org/Usage/crop/#crop_page
+
+convert rose: -crop 20x20 \
+          -set filename:tile "%[fx:page.x/20+1]_%[fx:page.y/20+1]" \
+          +repage +adjoin "rose_tile_%[filename:tile].gif"
+[IM Output]	==>	==>	[IM Output]  [IM Output]  [IM Output]  [IM Output] 
+[IM Output]  [IM Output]  [IM Output]  [IM Output] 
+[IM Output]  [IM Output]  [IM Output]  [IM Output]
+Will generate the tile image filenames "rose_tile_1_1.gif" to "rose_tile_4_3.gif", which is a much better file naming scheme. Tricky but it does work.
+
+
+An alturnative for a centered tile crop and ignoring reminders is to simply replace the virtual canvas setting with an appropriate crop.
+
+  convert rose: -gravity center -crop 60x40+0+0 +gravity +repage \
+          -crop 30x20 +repage rose_ctiles2_%d.gif
+[IM Output]	==>	==>	[IM Output]  [IM Output] 
+[IM Output]  [IM Output]
+
+

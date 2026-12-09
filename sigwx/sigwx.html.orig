@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html>
+   <head>
+      <title>Weather</title>
+      <style>
+         html, body, #map-canvas
+        {
+            height: 100%;
+            margin: 0;
+            padding: 0;
+         }
+      </style>
+
+      <script src="https://maps.googleapis.com/maps/api/js?v=3.exp&signed_in=true"></script>
+      <script src="src/overlay.js"></script>
+   </head>
+
+   <body>
+      <div id="map-canvas"></div>
+   </body>
+</html>
+

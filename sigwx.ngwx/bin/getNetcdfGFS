@@ -1,0 +1,289 @@
+#!/usr/bin/python
+import os, sys, errno, time, argparse, re, calendar, itertools as it
+import multiprocessing as mp
+from joblib import Parallel, delayed
+from os import path as path
+from time import gmtime, mktime
+import datetime
+from datetime import date, timedelta
+import glob
+import re
+
+#----------------------------------------------------------------------
+# getGFS - launches the download of a set of grib2 files
+
+rHourList = [00, 06, 12, 18]
+fcHourList = [06, 12, 18, 24, 30, 36, 42, 48, 54,60,66, 72]
+gfsTimeDelay = 300 # minutes after initial time before grib2 becomes available.
+
+# ngwxBase = "/opt/ngwx"
+# ngwxCacheBase = "/var/cache/ngwx"
+# ngwxLogBase = "/var/log/ngwx"
+
+ngwxBase = "/opt/ngwx"
+ngwxCacheBase = "/var/cache/ngwx"
+ngwxLogBase = "/var/log/ngwx"
+
+
+
+ngwxBinPath = path.join(ngwxBase, "bin")
+gfsPath = path.join(ngwxCacheBase, "gfs_nc_data")
+gfsServer = "http://nomads.ncep.noaa.gov:80"
+gfsRemotePath = "/dods/gfs_0p50"
+logFile = path.join(ngwxLogBase, "gfs-nc-download.log")
+
+log=open(logFile,"a")
+
+##############################################################################################################
+def mkdate(datestr):
+    return datetime.datetime.strptime(datestr, '%Y-%m-%d')
+
+def getGFSTimeABS(gfsStart, fcHour):
+    gfsTimeABS = gfsStart + timedelta(hours=fcHour)
+    return gfsTimeABS
+
+def getGFSTimeEpoch(gfsDateTime):
+#    print gfsDateTime
+    gfsTimeEpoch = calendar.timegm(gfsDateTime.timetuple())
+    return gfsTimeEpoch
+
+#####
+# This one is the epoch used to distinguish seemingly duplicate file names; NOT to be confused with GFSTimeEpoch.
+def epochVal(gH):
+    if (gH < 4): gH += 24
+    return (((gH -4) / 6) * 6 + 4)
+
+#####
+# Return the most-recent GFS Date-Hour of grib2 file that *should* be available,
+# or return GFS Date-Hour specified by --rdate --rhour, rounded to earlier run if needed ...
+def latestGFSStart(dt=None, hr=None):
+    if (dt == None): dt = datetime.fromtimestamp(mktime(gmtime()))
+    if (hr == None): hr = dt.hour
+    ### @note: this works assuming gfsTimeDelay < 6 hours ...
+    gfsStartDate = datetime.datetime.now() - timedelta(minutes=gfsTimeDelay)
+    gfsStartHour = max([h for h in rHourList if h <= gfsStartDate.hour])
+    gfsStart = datetime.datetime.combine(gfsStartDate, datetime.time(gfsStartHour))
+    pStart = datetime.datetime.combine(dt, datetime.time(hr))
+    if (pStart < gfsStart):
+        return pStart
+    else:
+        return gfsStart
+
+
+def logWrite(sMessage):
+     d1=datetime.datetime.now()
+     d1.replace(microsecond=0)         
+  
+     sText="getNetcdfGFS: %s: %s\n"%(d1.strftime("%Y-%m-%d %H:%M %S"), sMessage)
+     log.write(sText)       
+
+
+# return datetime object of latest download
+def latestGoodDownload():
+    # fList=glob.glob(gfsPath+"/gfs.0p50.??????????.nc")
+    fList=glob.glob(gfsPath+"/gfs.0p50.r*[0..9].nc")
+    fList.sort()
+    if( len(fList) >0):
+       # name of the form gfs.0p50.2015040500.nc     
+       # we just want the date+hour    
+       fname=os.path.basename(fList.pop());
+       sT=fname.split(".")[2] 
+       # remove the r
+       sT=sT[1:]
+       lDate=datetime.datetime.utcfromtimestamp(float(sT)) 
+       return lDate  
+    else:
+       return None;       
+
+def listTodayYesterday():
+     listDates=[]
+     Today=datetime.datetime.today();
+     Today=Today.replace(hour=0,minute=0,second=0,microsecond=0)
+     Yesterday=Today-timedelta(days=1)
+     Dbyday=Today-timedelta(days=2)      
+
+     for rH in rHourList:  
+       listDates.append( Today+timedelta(hours=rH) )    
+       listDates.append(Yesterday+timedelta(hours=rH) );
+       listDates.append(Dbyday+timedelta(hours=rH) );
+
+     listDates.sort()
+     listDates.reverse()    
+     # print listDates
+     return listDates;   
+
+# finds latest live gfs data on the server
+# does this by check for existance of a .das file 
+def getRemoteContent(iDate,ext,numProc=1):
+  
+  sDate=iDate.strftime("%Y%m%d"); # string of date
+  sHour=iDate.strftime("%H");     # string of hour  
+
+  fullRemotePath=gfsServer+gfsRemotePath+"/gfs"+sDate+"/gfs_0p50_"+sHour+"z";
+  # only append ext if not nc
+  if( ext != "nc" ):
+    fullRemotePath += "."+ext;
+
+  # fullLocalPath=gfsPath+"/gfs.0p50."+sDate+sHour+"."+ext;
+  epochSeconds=time.mktime(iDate.timetuple())
+  
+  fullLocalPath= "{}/gfs.0p50.r{:.0f}.{}".format(gfsPath,epochSeconds,ext)
+  
+  # this string is used by ncl to rebase the time coo-rdinates
+  # from "days since 1-1-1" to "hours since filetimestamp
+  time_units2="hours since {0}".format(iDate.strftime("%Y-%m-%d %H:00"))
+
+ 
+  # getGribCMD= ngwxBinPath+"/getNetcdfCMD.sh";    
+  # getGribCMD += " gfsPath={0} fileName={1} ncType={2} Slab={3} units2=\"{4}\"".format(fullRemotePath, fullLocalPath,ext,"tst", time_units2 );  
+  # print getGribCMD
+  if (numProc == 1): 
+   shellCMD= path.join(ngwxBinPath,"getNetcdfCMD.sh")
+  else:
+   shellCMD= path.join(ngwxBinPath,"getNetcdfMultiple.sh")
+    
+  fullCMD = " gfsPath={0} fileName={1} ncType={2} Slab={3} units2=\"{4}\" {5}".format(fullRemotePath, fullLocalPath,ext,"regular", time_units2, shellCMD)
+
+  ret=os.system(fullCMD);
+  
+  if(ret==0 and os.path.isfile(fullLocalPath) ):
+    return os.path.basename(fullLocalPath);
+  else:
+    return None;   
+
+# rebase the lon co-ordinate var from 0.0/355.0  to -180/179.5
+def rebaseLocalContent(fullName):
+
+   # fullName=gfsPath+"/"+localName
+   shellCMD= ngwxBinPath+"/lon360TO180.sh"
+   shellCMD+= " "+ fullName
+   ret=1
+
+   if( os.path.isfile(fullName)):
+      if (os.system(shellCMD)==0): 
+        logWrite("Have rebased the lon coordinate of the file  {0} ".format(fullName))                        
+   else:
+      logWrite("unable to locate the file {0} ".format(fullName))                        
+
+  
+   return 0;
+
+ 
+##############################################################################################################
+__prog__ = path.splitext(path.basename(__file__))[0]
+__version__ = "0.0.42-01"
+parser = argparse.ArgumentParser(prog=__prog__,
+    description='Launch the download jobs for a set of GFS grib2 files.  Most-recent run-date and run-hour are launched by default.',
+    formatter_class=lambda prog: argparse.HelpFormatter(prog,max_help_position=42,width=120))
+parser.add_argument('--background', action='store_true', help='launch downloads in background (daemonize) ')
+parser.add_argument('--dryrun', action='store_true', help="show command stream but don't execute it")
+parser.add_argument('-f', '--fchour', nargs='+', type=int, choices=fcHourList, help='limit downloading to specified forecast-hour(s)')
+parser.add_argument('-j', '--jobs', nargs='?', type=int, default=4, help='number of parallel processes')
+parser.add_argument('-q', '--quiet', action='store_true', help='silent as the grave')
+parser.add_argument('--rdate', nargs='?', type=mkdate, help='download grib2 files for specified run-date(s)')
+parser.add_argument('--rhour', nargs='?', type=int, choices=rHourList, help='download grib2 files fpr specified run-hour(s)')
+parser.add_argument('--skip-download', action='store_true', help='assume data already downloaded; just launch the render-and-slice process.')
+parser.add_argument('--skip-processing', action='store_true', help='do NOT launch the render-and-slice process after download.')
+parser.add_argument('-v', '--verbose', action='count', default=0, help='blather-on ...')
+parser.add_argument('-V', '--version', action='version', version='%(prog)s  (version {0})'.format(__version__), help='print version info.')
+##############################################################################################################
+if __name__ == '__main__':
+    os.nice(20) # Be VERY nice!
+
+    args = parser.parse_args()
+
+#    print(args)
+    bDaemon = args.background
+    bDryRun = args.dryrun
+    pfcHour = args.fchour or fcHourList
+    parallelJobCount = args.jobs
+    bQuiet = args.quiet
+    pDate = args.rdate
+    if (pDate == None): pDate = gmtime()
+    rDate = datetime.datetime.fromtimestamp(mktime(pDate))
+    rHour = args.rhour
+    if (rHour == None): rHour = rDate.hour
+    bSkipProcessing = args.skip_processing
+    bSkipDownload = args.skip_download
+    bVerbose = args.verbose
+    if (bVerbose): bQuiet = False
+
+    #its best to be located in the gfs_data directory as in the shell script there is wget 
+    # which creates a local file in the cwd- which is later renamed with an absolute filename
+    os.chdir(gfsPath)
+
+
+    # date of last good download 
+    dateLastGood=latestGoodDownload();
+
+    if(dateLastGood and bVerbose):
+       print( "main: last good download timestamp=%s\n"% (dateLastGood.strftime("%Y-%m-%d %H")) )    
+
+    
+    # listDates is in reverse order by date    
+    listDates=listTodayYesterday();
+
+    # print listDates;
+
+    dateServer=None  
+    dasfileName=None
+    # find first good date     
+    for d1 in listDates:
+       dasfileName=getRemoteContent(d1,"das")    
+       if ( dasfileName ):            
+         dateServer=d1;  
+         break; 
+   
+    if(dateServer and bVerbose):
+       print( "main: datestamp of latest file on server=%s\n"% (dateServer.strftime("%Y-%m-%d %H")) )    
+
+    if( not dateServer ):
+       logWrite("Unable to find any downloadable content in the last 2 days" )   
+    elif (dateLastGood and dateLastGood==dateServer ) :
+       logWrite("the latest gfs data has already been downloaded" )      
+    else: 
+       fileName=getRemoteContent(dateServer,"nc",2);    
+       if( fileName): 
+          logWrite("just downloaded {0} the latest data".format(fileName) )                  
+       else:
+          logWrite("unable to download {0} the latest data".format(dasfileName) )                    
+ 
+    # log.close();  
+         
+    # rebase the latest download - only if the rr.nc file doesnt exists
+    # fList=glob.glob(gfsPath+"/gfs.0p50.??????????.nc")
+    fList=glob.glob(gfsPath+"/gfs.0p50.r*[0..9].nc")
+
+    fList.sort()   
+
+    if( len(fList) >0):
+        rebaseLocalContent(fList.pop())  
+
+
+
+
+    sys.exit();
+
+    # gribRez = "0p50"
+    # for fh in pfcHour:
+    #     vTime = getGFSTimeABS(gfsGribDateTime, fh)
+    #     vTimeEpoch = getGFSTimeEpoch(getGFSTimeABS(gfsGribDateTime, fh))
+    #     fileName = "gfs.t{0}z.pgrb2.{1}.f{2:03}".format(runHour_str, gribRez, fh)
+    #     remotePath = "/".join([gfsServer,
+    #         gfsRemotePath,
+    #         "gfs.{0}{1}".format(runDate_str, runHour_str)])
+    #     if (bSkipProcessing):
+    #         getGribCMD = "postProc='false' "
+    #     else:
+    #         getGribCMD = "postProc='{0}  -f {1:03} -j 18 {2} --gfsTime {3} --epoch {4}' ".format(path.join(ngwxBinPath,"multiTiler"), fh, path.join(gfsPath, "{0}.grib2".format(fileName)), rTimeEpoch, epochVal(runHour))
+    #     if (bSkipDownload):
+    #         getGribCMD += "skipDownload='true' "
+    #     else: 
+    #         getGribCMD += "skipDownload='false' "
+    #     getGribCMD += "remotePath={0} localPath={1} fileName={2} runDate={3} runHour={4} fcHour={5:03} gribRez={6} rTimeEpoch={7} vTimeEpoch={8}  {9}".format(
+    #         remotePath, gfsPath, fileName, runDate_str,  runHour_str, fh, gribRez, rTimeEpoch, vTimeEpoch, path.join(ngwxBinPath, "getGrib.sh"))
+    #     if (bDaemon): getGribCMD += " & disown"
+    #     if (bVerbose): print ("cmd = {0}".format(getGribCMD))
+    #     if (not bDryRun): os.system(getGribCMD)
+
+    # sys.exit(0)

@@ -1,0 +1,2 @@
+.../ngwx/src/... contains source code and build procedures for creating ngwx binaries (e.g., shared objects)
+that are not part of the standard packages used by ngwx (e.g., NCL, G-WAN).

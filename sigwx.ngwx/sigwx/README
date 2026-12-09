@@ -1,0 +1,45 @@
+This is a package to draw significanc weather.
+
+There is only ONE NCL driver script:
+	sigwx.ncl
+
+They will work for high-level, low-level, surface, and preliminary.
+
+Each script has four input parameters:
+	debugOn:	True for debug, which will generate a MAP in the background.
+			False for operation, which will have no map.
+			default: True
+	zoom_level	Zoom level, 0 -> 6
+			Default: 3
+	in_flnm		Input filename
+			Default: "1436356800.high"  (low, sf, pw)
+	out_flnm	output filename
+			Default: "sigwx_high_z" + zoom_level  (low, pw, sf)
+
+1 bash script to run, with data for high-level, low-level, surface, or preliminary.
+	sigwx.sh
+
+
+Wei,
+
+To manually trigger a re-pre-rendering of SigWx:
+1)  rm -f /opt/ngwx/published-tiles/{name of SigWx}_tile/z_2/t_{validtime}/{name of SigWx}_tile_x_1_y_1_z_2.png
+
+2)  touch /opt/ngwx/bin/testCron-1.sh
+
+Then within 1 minute or less, the pre-rendering of SigWx should begin.
+
+You can monitor progress using htop (keeping in mind that 11 minutes ago a pre-render cycle for Model layers just started).
+
+How long it takes to complete depends on other jobs running and on how many layers and times you deleted.
+
+Ken
+
+Log file:
+
+/var/log/ngwx has the log files except for G-WAN logs which are in /opt/gwan/gwan-active/logs and /opt/gwan/gwan-active/{listener-IP-address:port}/#0.0.0.0/logs.
+
+The SigWx rendering log is /var/log/ngwx/checkWxDrawPubs.log
+
+Ken
+

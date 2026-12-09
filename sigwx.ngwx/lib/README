@@ -1,0 +1,2 @@
+.../ngwx/lib/... contains shared objects that extend the standard packages used by ngwx (e.g., NCL, G-WAN).
+This README is a placeholder since the lib folder should be otherwise empty in the source code repo.

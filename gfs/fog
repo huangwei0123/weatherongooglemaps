@@ -1,0 +1,42 @@
+
+;-----------------------------------------------------------------------------------------
+;Compute FOG
+undef("get_fog")
+function get_fog(gfsFile:file)
+local t850, t2m, rh2m, uu850, vv850, w850, B, td2m, fsi
+begin
+   t850 = gfsFile->TMP_P0_L100_GLL0({85000}, :, :)
+   t850=t850-273.0 ; convert to celsius
+
+   t2m = gfsFile->TMP_P0_L100_GLL0({100000}, :, :)
+   t2m=t2m-273.0   ; convert to Celsius
+
+   rh2m = gfsFile->RH_P0_L100_GLL0({100000}, :, :)
+
+   uu850 = gfsFile->UGRD_P0_L100_GLL0({85000}, :, :)
+   vv850 = gfsFile->VGRD_P0_L100_GLL0({85000}, :, :)
+
+   w850 = sqrt(uu850^2+vv850^2)
+
+   B = (log(rh2m/100.0) + ((17.27 * t2m) / (237.3 + t2m))) / 17.27
+
+   td2m= (237.3 * B) / (1.0 - B)
+
+   fsi=  4 * t2m - 2.0 * (td2m+t850) + (w850*1.94)
+   nfsi = (55.0 - fsi)/24.0
+   nfsi@_FillValue = -1.0e20
+
+   nfsi = where(nfsi .lt. 0.0, 0.0, nfsi)
+   nfsi = where(nfsi .gt. 10.0, 10.0, nfsi)
+  ;Sometimes, fog generates NaNs, which cause NCL failed produce image.
+  ;Found and fixed by Rick Brownrigg, 06/17/2016
+   nfsi = where(isnan_ieee(nfsi), nfsi@_FillValue, nfsi)
+
+   copy_VarCoords(t850, nfsi)
+
+   transform_coords(nfsi)
+
+   delete([/t850, t2m, rh2m, uu850, vv850, w850, B, td2m, fsi/])
+
+   return nfsi
+end

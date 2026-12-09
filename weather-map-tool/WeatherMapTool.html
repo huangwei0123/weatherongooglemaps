@@ -1,0 +1,408 @@
+
+
+<html>
+
+<head>
+    <meta content="text/html;charset=utf-8" http-equiv="Content-Type">
+    <meta content="utf-8" http-equiv="encoding">
+    <title>Weather Map Tool</title>
+    <script src="scripts/knockout-3.2.0.js"></script>
+    <script src="http://maps.googleapis.com/maps/api/js"></script>
+    <script src="scripts/jquery-1.11.2.js"></script>
+    <script src="scripts/jquery-ui-1.11.2.min.js"></script>
+    <script src="scripts/UWAMapWithNoRequireJS.js"></script>
+    <script src="scripts/weatherMapToolScript.js"></script>
+    <link href="css/jquery-ui.min.css" rel="stylesheet">
+    <link href="https://maxcdn.bootstrapcdn.com/bootstrap/3.3.5/css/bootstrap.min.css" rel="stylesheet" integrity="sha256-MfvZlkHCEqatNoGiOXveE8FIwMzZg4W85qfrfIFBfYc= sha512-dTfge/zgoMYpP7QbHy4gWMEGsbsdZeCXz7irItjcC3sPUFtf0kuFbDz/ixG7ArTxmDjLXDmezHubeNikyKGVyQ==" crossorigin="anonymous">
+
+    <style>
+        .mapdiv {
+            width: auto;
+            overflow: hidden;
+            height: 100%;
+        }
+
+        .mapset {
+            border: 1px solid #ccc;
+            width: 100%;
+            height: 100%;
+            padding: 0;
+            border-radius: 4px;  
+        }
+
+        .mapmenu {
+            float: right;
+            width: 200px;
+            height: 100%;
+            vertical-align: top;
+            font-size: 12px;
+        }
+
+        .glyphicon {
+            color: #ccc;
+        }
+
+        .panel-group {
+            margin-bottom: 4px;
+        }
+
+        .setting-icon {
+            background: url(images/gear_small.png) 0 0 no-repeat;
+            width: 20px;
+            height: 20px;
+            display: inline-block;
+            cursor: pointer;
+        }
+
+        #txtFlightLevel {
+            width: 100px;
+            float: right;
+        }
+    </style>
+    <script>
+
+        var theMap;
+        function getActiveStormLayers(groups) {
+            var yql_url = "https://query.yahooapis.com/v1/public/yql";
+            var url = "http://weather.universalweather.net/api/Storm/ActiveStorms?fmt=json";
+            $.ajax({
+                url: yql_url,
+                data: {
+                    q: "SELECT * FROM json WHERE url = '" + url + "'",
+                    format: "json",
+                    jsonCompat: "new"
+                },
+                dataType: "jsonp",
+                error: function(jqXHR, textStatus, errorThrown) {
+                    console.log("error! " + textStatus + ", " + errorThrown);
+                },
+                success: function (data) {
+                    var cyclonesNode = [ { 'text': "Tropical Cyclones", 'value': 111, 'type': "group", items: [] } ];
+                    if (data && data.query && data.query.results && data.query.results.json && data.query.results.json.json && data.query.results.json.json.length > 0) {
+                        var items = [];
+                        for (var i = 0; i < data.query.results.json.json.length ; i++) {
+                            var jsonItem = data.query.results.json.json[i];
+                            var item = { 'text': jsonItem.Name, 'value': (1111 + i), 'type': "check", 'checked': false, 'stationId': jsonItem.StationId, 'id': jsonItem.Id };
+                            items.push(item);
+                        }
+                        cyclonesNode[0].items = items;
+                    }
+                    groups.push(cyclonesNode);
+
+                    var sm1 = new SimpleMap(
+                        {
+                            center: new google.maps.LatLng(32.7, -105.9),
+                            zoom: 2,
+                            mapTypeId: google.maps.MapTypeId.SATELLITE,
+                            includeMapTypeControl: false, /* custom property */
+                            menuGroups: groups,
+                            menuDiv: document.getElementById("map1Menu"),
+                            settingDialog: "layerSetting"
+                        }
+                    );
+                    theMap = sm1;
+                    sm1.attachToElem("map1");
+                }
+            });
+            
+        }
+
+        function initialize() {
+
+            var groups = [
+                        [
+                            {
+                                "text": "High Level Prog", "value": 11, layerName: "High Level Prog", layerType: "", needsVT: true,
+                                isGraphic: false, "type": "radio", "radiogroup": "prog", "checked": false,
+                                "product": "highlevel_symbols_tile", setting: { opacity: true, validTime: true }
+                            },
+                            {
+                                "text": "Low Level Prog", "value": 12, layerName: "Low Level Prog", layerType: "", needsVT: true,
+                                isGraphic: false, "type": "radio", "radiogroup": "prog", "checked": false,
+                                "product": "lowlevel_symbols_tile", setting: { opacity: true, validTime: true }
+                            },
+                            {
+                                "text": "Surface Prog", "value": 13, layerName: "Surface Prog", layerType: "", needsVT: true,
+                                isGraphic: false, "type": "radio", "radiogroup": "prog", "checked": false,
+                                "product": "surface_symbols_tile", setting: { opacity: true, validTime: true }
+                            },
+                            {
+                                "text": "None", "value": 14, "type": "radio", "radiogroup": "prog", "checked": true
+                            }
+                        ],
+                        [
+                            {
+                                "text": "Global IR Satellite", "value": 21, "type": "check", "checked": false,
+                                layerName: "Global IR Satellite", layerType: "", needsVT: false, isGraphic: false,
+                                "product": "globalirgrid", setting: { opacity: true }
+                            }
+                        ],
+                        [
+                            {
+                                "text": "U.S. Radar Composite", "value": 31, "type": "check", "checked": false,
+                                layerName: "U.S. Radar Composite", layerType: "", needsVT: false, isGraphic: false,
+                                "product": "compradarcontours", setting: { opacity: true }
+                            }
+                        ],
+                        [
+                            {
+                                "text": "Weather Depiction", "value": 41, "type": "check", "checked": false,
+                                layerName: "Weather Depiction", layerType: "", needsVT: false, isGraphic: false,
+                                "product": "wxdepiction_tile", setting: { opacity: true }
+                            }
+                        ],
+                        
+                        [
+                            {
+                                "text": "Model Layers", "value": 71, "type": "group", items: [
+                                    {
+                                        "text": "Precipitation", "value": 711, "type": "check", "checked": false,
+                                        layerName: "Precipitation", layerType: "", needsVT: true, isGraphic: true,
+                                        "product": "precip_tile", setting: { opacity: true, validTime: true }
+                                    },
+                                    {
+                                        "text": "Convective Precipitation", "value": 712, "type": "check", "checked": false,
+                                        layerName: "Convective Precipitation", layerType: "", needsVT: true, isGraphic: true,
+                                        "product": "convec_precip_tile", setting: { opacity: true, validTime: true }
+                                    },
+                                    {
+                                        "text": "Surface Contours", "value": 713, "type": "check", "checked": false,
+                                        layerName: "Surface Contours", layerType: "", needsVT: true, isGraphic: true,
+                                        "product": "surface_contours_tile", setting: { opacity: true, validTime: true }
+                                    },
+                                    {
+                                        "text": "Fog", "value": 714, "type": "check", "checked": false,
+                                        layerName: "Fog", layerType: "", needsVT: true, isGraphic: true,
+                                        "product": "fog_tile", setting: { opacity: true, validTime: true }
+                                    },
+                                    {
+                                        "text": "Icing", "value": 715, "type": "check", "checked": false,
+                                        layerName: "Icing", layerType: "", needsVT: true, isGraphic: true,
+                                        "product": "icing_tile", setting: { opacity: true, flightLevel: true, validTime: true }
+                                    },
+                                    {
+                                        "text": "Winds/Temperatures Aloft", "value": 716, "type": "check", "checked": false,
+                                        layerName: "Winds/Temperatures Aloft", layerType: "", needsVT: true, isGraphic: true,
+                                        "product": "wind_tile", setting: { opacity: true, flightLevel: true, validTime: true }
+                                    },
+                                    {
+                                        "text": "Turbulence", "value": 717, "type": "check", "checked": false,
+                                        layerName: "Turbulence", layerType: "", needsVT: true, isGraphic: true,
+                                        "product": "turbulence_tile", setting: { opacity: true, flightLevel: true, validTime: true }
+                                    },
+                                    {
+                                        "text": "Vorticity", "value": 718, "type": "check", "checked": false,
+                                        layerName: "Vorticity", layerType: "", needsVT: true, isGraphic: true,
+                                        "product": "vorticity_tile", setting: { opacity: true, flightLevel: true, validTime: true }
+                                    },
+                                    {
+                                        "text": "Relative Humidity", "value": 719, "type": "check", "checked": false,
+                                        layerName: "Relative Humidity", layerType: "", needsVT: true, isGraphic: true,
+                                        "product": "rh_tile", setting: { opacity: true, flightLevel: true, validTime: true }
+                                    },
+                                    {
+                                        "text": "Temperature", "value": 720, "type": "check", "checked": false,
+                                        layerName: "Temperature", layerType: "", needsVT: true, isGraphic: true,
+                                        "product": "temp_tile", setting: { opacity: true, flightLevel: true, validTime: true }
+                                    },
+                                    {
+                                        "text": "Geopotential Height", "value": 721, "type": "check", "checked": false,
+                                        layerName: "Geopotential Height", layerType: "", needsVT: true, isGraphic: true,
+                                        "product": "height_tile", setting: { opacity: true, flightLevel: true, validTime: true }
+                                    }
+                                ]
+                            }
+                        ],
+                        [
+                            {
+                                "text": "International Sigments", "value": 81, "type": "group", items: [
+                                    {
+                                        "text": "TS/TSGR", "value": 811, "type": "check", "checked": false,
+                                        layerName: "InternationalSigmetTSTSGR", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["TS", "TSGR"]
+                                    },
+                                    {
+                                        "text": "Turbulence", "value": 812, "type": "check", "checked": false,
+                                        layerName: "InternationalSigmetTurbulence", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["TURB"]
+                                    },
+                                    {
+                                        "text": "Icing", "value": 813, "type": "check", "checked": false,
+                                        layerName: "InternationalSigmetIcing", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["ICING"]
+                                    },
+                                    {
+                                        "text": "LLWS", "value": 814, "type": "check", "checked": false,
+                                        layerName: "InternationalSigmetLLWS", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["LLWS"]
+                                    },
+                                    {
+                                        "text": "Mountain Wave", "value": 815, "type": "check", "checked": false,
+                                        layerName: "InternationalSigmetMountainWave", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["MTW"]
+                                    },
+                                    {
+                                        "text": "Tropical Cyclone", "value": 816, "type": "check", "checked": false,
+                                        layerName: "InternationalSigmetTropicalCyclone", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["TC"]
+                                    },
+                                    {
+                                        "text": "Volcanic Ash", "value": 817, "type": "check", "checked": false,
+                                        layerName: "InternationalSigmetVolcanicAsh", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["VA"]
+                                    },
+                                    {
+                                        "text": "Dust/Sandstorm", "value": 818, "type": "check", "checked": false,
+                                        layerName: "InternationalSigmetDustSandstorm", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["SS", "DS"]
+                                    },
+                                    {
+                                        "text": "Radioactive Cloud", "value": 819, "type": "check", "checked": false,
+                                        layerName: "InternationalSigmetRadioactivecloud", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["RDOACT%20CLD"]
+                                    }
+                                ]
+                            }
+                        ],
+                        [
+                            {
+                                "text": "U.S. Sigments", "value": 91, "type": "group", items: [
+                                    {
+                                        "text": "Convective", "value": 911, "type": "check", "checked": false,
+                                        layerName: "USSigmetConvective", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["convective"]
+                                    },
+                                    {
+                                        "text": "Turbulence", "value": 912, "type": "check", "checked": false,
+                                        layerName: "USSigmetTurbulence", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["turbulence"]
+                                    },
+                                    {
+                                        "text": "Icing", "value": 913, "type": "check", "checked": false,
+                                        layerName: "USSigmetIcing", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["icing"]
+                                    },
+                                    {
+                                        "text": "Tropical Cyclone", "value": 914, "type": "check", "checked": false,
+                                        layerName: "USSigmetTropicalCyclone", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["TC"]
+                                    },
+                                    {
+                                        "text": "Volcanic Ash", "value": 915, "type": "check", "checked": false,
+                                        layerName: "USSigmetVolcanicAsh", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["VA"]
+                                    },
+                                    {
+                                        "text": "Dust/Sandstorm", "value": 916, "type": "check", "checked": false,
+                                        layerName: "USSigmetDustSandstorm", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["DS", "SS"]
+                                    }
+                                ]
+                            }
+                        ],
+                        [
+                            {
+                                "text": "U.S. Airmets", "value": 101, "type": "group", items: [
+                                    {
+                                        "text": "Turbulence Hi", "value": 1011, "type": "check", "checked": false,
+                                        layerName: "USAirmetTurbulenceHi", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["turb-hi"]
+                                    },
+                                    {
+                                        "text": "Turbulence Low", "value": 1012, "type": "check", "checked": false,
+                                        layerName: "USAirmetTurbulenceLow", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["turb-lo"]
+                                    },
+                                    {
+                                        "text": "Icing", "value": 1013, "type": "check", "checked": false,
+                                        layerName: "USAirmetIcing", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["icing"]
+                                    },
+                                    {
+                                        "text": "LLWS", "value": 1014, "type": "check", "checked": false,
+                                        layerName: "USAirmetLLWS", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["llws"]
+                                    },
+                                    {
+                                        "text": "IFR", "value": 1015, "type": "check", "checked": false,
+                                        layerName: "USAirmetIFR", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["ifr"]
+                                    },
+                                    {
+                                        "text": "SFC Winds", "value": 1016, "type": "check", "checked": false,
+                                        layerName: "USAirmetSFCWinds", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["sfc-wind"]
+                                    },
+                                    {
+                                        "text": "Mountain Obscuration", "value": 1017, "type": "check", "checked": false,
+                                        layerName: "USAirmetMountainObscuration", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["mtn"]
+                                    },
+                                    {
+                                        "text": "Freezing Levels", "value": 1018, "type": "check", "checked": false,
+                                        layerName: "USAirmetFreezingLevels", layerType: "kml", needsVT: false, isGraphic: false,
+                                        "product": ["fzlvl"]
+                                    }
+                                ]
+                            }
+                        ]
+                        
+                ];
+            getActiveStormLayers(groups);
+            
+
+        };
+        google.maps.event.addDomListener(window, "load", initialize);
+
+        function onOpacitySettingChange() {
+            console.log("onOpacitySettingChange...");
+            var opacityLevel = parseInt($("#ddlOpacity option:selected").text()) / 100;
+            var id = $("#checkboxId").val();
+            theMap.updateLayerOptions(parseInt(id), { opacity: opacityLevel });
+        }
+
+        function onFlightLevelSettingChange() {
+            var flightLevelValue = parseInt($("#txtFlightLevel").val());
+            var id = $("#checkboxId").val();
+            theMap.updateLayerOptions(parseInt(id), { flightLevel: flightLevelValue });
+        }
+
+        function onValidTimeSettingChange() {
+            var validTimeValue = $("#ddlWeatherValidTime").val();
+            var id = $("#checkboxId").val();
+            theMap.updateLayerOptions(parseInt(id), { validTime: validTimeValue });
+        }
+
+        $(document).ready(function() {
+            $("#layerSetting").dialog({ autoOpen: false });
+
+            $("#layerSetting").on("change", "#ddlOpacity", onOpacitySettingChange);
+            
+            $("#layerSetting").on("change", "#txtFlightLevel", onFlightLevelSettingChange);
+            
+            $("#layerSetting").on("change", "#ddlWeatherValidTime", onValidTimeSettingChange);
+        });
+    </script>
+</head>
+
+<body>
+<div class="mapset">
+    <div id="map1Menu" class="mapmenu"></div>
+    <div id="map1" class="mapdiv"></div>
+</div>
+<div id="layerSetting" class="layerOptionContainer form-horizontal" style="display: none">
+    
+</div>
+</body>
+</html>
+
+
+
+
+
+
+
+
+
+
+

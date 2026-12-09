@@ -1,0 +1,17 @@
+https://groups.google.com/forum/#!topic/sci.geo.cartography/sJP1qsJNpW0
+
+I strongly recommend Quantum GIS (http://www.qgis.org/), I use it at home and at work.  It is free and open source and opens both ESRI Shapefiles and GML files as well as many other GIS formats.  To open either of these file types use the Add Vector Layer (Ctrl+Shift+V) from within the program. 
+
+John Forbes 
+GradIEAust 
+
+
+
+
+Install QGIS:
+http://www.qgis.org/en/site/forusers/alldownloads.html#rhel-centos-scientific-linux
+
+sudo wget fedora.vitu.ch/EL/qgis.repo -P /etc/yum.repos.d/
+sudo rpm --import http://fedora.vitu.ch/Fedora/RPM-GPG-Key-vitu
+sudo yum update
+sudo yum install qgis qgis-python qgis-grass qgis-mapserver

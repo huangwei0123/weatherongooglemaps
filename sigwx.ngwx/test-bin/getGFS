@@ -1,0 +1,176 @@
+#!/usr/bin/python
+import os, sys, errno, time, argparse, re, calendar, itertools as it
+import psutil as pu
+import multiprocessing as mp
+from joblib import Parallel, delayed
+from os import path as path
+from time import gmtime, mktime
+import datetime
+from datetime import date, timedelta
+
+#----------------------------------------------------------------------
+# getGFS - launches the download of a set of grib2 files
+
+rHourList = [00, 06, 12, 18]
+fcHourList = [06, 12, 18, 24, 30, 36, 42, 48, 54, 60, 66, 72]
+gfsTimeDelay = 300 # minutes after initial time before grib2 becomes available.
+
+# Product list.  Consider making this queryable from multiTiler.
+activeList = ['wind', 'precip', 'convec_precip', 'fog', 'turbulence', 'surface_contours', 'icing']
+
+ngwxBase = "/opt/ngwx"
+ngwxCacheBase = "/var/cache/ngwx"
+ngwxLogBase = "/var/log/ngwx"
+ngwxBinPath = path.join(ngwxBase, "bin")
+gfsPath = path.join(ngwxCacheBase, "gfs_data")
+gfsServer = "ftp://ftpprd.ncep.noaa.gov:21"
+gfsRemotePath = "pub/data/nccf/com/gfs/prod"
+logFile = path.join(ngwxLogBase, "gfs-download.log")
+
+##############################################################################################################
+def mkdate(datestr):
+    return time.strptime(datestr, '%Y-%m-%d')
+
+def getGFSTimeABS(gfsStart, fcHour):
+    gfsTimeABS = gfsStart + timedelta(hours=fcHour)
+    return gfsTimeABS
+
+def getGFSTimeEpoch(gfsDateTime):
+#    print gfsDateTime
+    gfsTimeEpoch = calendar.timegm(gfsDateTime.timetuple())
+    return gfsTimeEpoch
+
+#####
+# This one is the epoch used to distinguish seemingly duplicate file names; NOT to be confused with GFSTimeEpoch.
+def epochVal(gH):
+    if (gH < 4): gH += 24
+    return (((gH -4) / 6) * 6 + 4)
+
+#####
+# Return the most-recent GFS Date-Hour of grib2 file that *should* be available,
+# or return GFS Date-Hour specified by --rdate --rhour, rounded to earlier run if needed ...
+def latestGFSStart(dt=None, hr=None):
+    if (dt == None): dt = datetime.fromtimestamp(mktime(gmtime()))
+    if (hr == None): hr = dt.hour
+    ### @note: this works assuming gfsTimeDelay < 6 hours ...
+    gfsStartDate = datetime.datetime.now() - timedelta(minutes=gfsTimeDelay)
+    gfsStartHour = max([h for h in rHourList if h <= gfsStartDate.hour])
+    gfsStart = datetime.datetime.combine(gfsStartDate, datetime.time(gfsStartHour))
+    pStart = datetime.datetime.combine(dt, datetime.time(hr))
+    if (pStart < gfsStart):
+        return pStart
+    else:
+        return gfsStart
+
+##############################################################################################################
+__prog__ = path.splitext(path.basename(__file__))[0]
+__version__ = "0.0.42-01"
+parser = argparse.ArgumentParser(prog=__prog__,
+    description='Launch the download jobs for a set of GFS grib2 files.  Most-recent run-date and run-hour are launched by default.',
+    formatter_class=lambda prog: argparse.HelpFormatter(prog,max_help_position=42,width=120))
+parser.add_argument('--background', action='store_true', help='launch downloads in background (daemonize) ')
+parser.add_argument('--dryrun', action='store_true', help="show command stream but don't execute it")
+parser.add_argument('-f', '--fchour', nargs='+', type=int, choices=fcHourList, help='limit downloading to specified forecast-hour(s)')
+parser.add_argument('-j', '--jobs', nargs='?', type=int, default=4, help='number of parallel processes')
+parser.add_argument('-q', '--quiet', action='store_true', help='silent as the grave')
+parser.add_argument('--rdate', nargs='?', type=mkdate, help='download grib2 files for specified run-date(s)')
+parser.add_argument('--rhour', nargs='?', type=int, choices=rHourList, help='download grib2 files fpr specified run-hour(s)')
+parser.add_argument('--stepwise', action='store_true', help="complete all downloads (in parallel); THEN process each product in a separate run.")
+parser.add_argument('--skip-download', action='store_true', help='assume data already downloaded; just launch the render-and-slice process.')
+parser.add_argument('--skip-processing', action='store_true', help='do NOT launch the render-and-slice process after download.')
+parser.add_argument('-v', '--verbose', action='count', default=0, help='blather-on ...')
+parser.add_argument('-V', '--version', action='version', version='%(prog)s  (version {0})'.format(__version__), help='print version info.')
+##############################################################################################################
+def mkTimestamp():
+    return datetime.datetime.fromtimestamp(time.time()).strftime('%Y-%m-%d %H:%M:%S')
+
+def multiScrape(gfsGribDateTime, runDate_str, runHour_str, gribRez, fh):
+            vTime = getGFSTimeABS(gfsGribDateTime, fh)
+            vTimeEpoch = getGFSTimeEpoch(getGFSTimeABS(gfsGribDateTime, fh))
+            fileName = "gfs.t{0}z.pgrb2.{1}.f{2:03}".format(runHour_str, gribRez, fh)
+            remotePath = "/".join([gfsServer,
+                gfsRemotePath,
+                "gfs.{0}{1}".format(runDate_str, runHour_str)])
+            getGribCMD = "postProc='false' "
+            if (bSkipDownload):
+                getGribCMD += "skipDownload='true' "
+            else: 
+                getGribCMD += "skipDownload='false' "
+            getGribCMD += "remotePath={0} localPath={1} fileName={2} runDate={3} runHour={4} fcHour={5:03} gribRez={6} rTimeEpoch={7} vTimeEpoch={8}  {9}".format(
+                remotePath, gfsPath, fileName, runDate_str,  runHour_str, fh, gribRez, rTimeEpoch, vTimeEpoch, path.join(ngwxBinPath, "getGrib.sh"))
+            if (bVerbose or bStepwise): print ("cmd = {0}".format(getGribCMD))
+            if (not bDryRun): os.system(getGribCMD)
+
+
+if __name__ == '__main__':
+    os.nice(20) # Be VERY nice!
+
+    args = parser.parse_args()
+#    print(args)
+    bDaemon = args.background
+    bStepwise = args.stepwise
+    if (bStepwise): bDaemon = False # can't be both.
+    bDryRun = args.dryrun
+    pfcHour = args.fchour or fcHourList
+    parallelJobCount = args.jobs or 1
+    parallelJobCount = max(parallelJobCount,(pu.cpu_count()/len(pfcHour)))
+    if (bStepwise): parallelJobCount = max(1, (pu.cpu_count() -3))
+    bQuiet = args.quiet
+    pDate = args.rdate
+    if (pDate == None): pDate = gmtime()
+    rDate = datetime.datetime.fromtimestamp(mktime(pDate))
+    rHour = args.rhour
+    if (rHour == None): rHour = rDate.hour
+    bSkipProcessing = args.skip_processing
+    bSkipDownload = args.skip_download
+    bVerbose = args.verbose
+    if (bVerbose): bQuiet = False
+
+    gfsGribDateTime = latestGFSStart(dt=rDate, hr=rHour)
+    runDate_str = "{0:04}{1:02}{2:02}".format(gfsGribDateTime.year, gfsGribDateTime.month, gfsGribDateTime.day)
+    runHour_str= "{0:02}".format(gfsGribDateTime.hour)
+    runHour = gfsGribDateTime.hour
+    rTimeEpoch = getGFSTimeEpoch(gfsGribDateTime)
+
+    if (bVerbose): print ("runHour = {0}; runDate = {1}; rTimeEpoch = {2};".format(runHour_str, runDate_str, rTimeEpoch))
+    if (bVerbose): print ("fc = {0}; rd = {1}; rh = {2}; ldh = {3};".format(pfcHour, rDate, rHour, gfsGribDateTime))
+
+    gribRez = "0p50"
+
+    if (bStepwise):
+        print("{0} - Download all grib2 files in parallel ({1} files / {2} jobs) ...".format(mkTimestamp(), len(pfcHour), parallelJobCount))
+        Parallel (n_jobs=parallelJobCount) (delayed(multiScrape)(gfsGribDateTime, runDate_str, runHour_str, gribRez, fh) for fh in pfcHour)
+        print("{0} - Download completed for all grib2 files ({1}) ...".format(mkTimestamp(), len(pfcHour)))
+
+        if (not bSkipProcessing):
+            for pName in activeList:
+                print("{0} - Rendering images for product ({1}) using {2} jobs) ...".format(mkTimestamp(), pName, parallelJobCount))
+                postProcCMD="{0} -k -j {1} --gmtimestamp {2} -p {3} ".format(path.join(ngwxBinPath,"multiTiler"), parallelJobCount, rTimeEpoch, pName)
+                if (bQuiet): postProcCMD += " --quiet "
+                if (not bDryRun): os.system(postProcCMD)
+                print("{0} - Rendering completed for product ({1}) ...".format(mkTimestamp(), pName))
+
+    else:
+        for fh in pfcHour:
+            vTime = getGFSTimeABS(gfsGribDateTime, fh)
+            vTimeEpoch = getGFSTimeEpoch(getGFSTimeABS(gfsGribDateTime, fh))
+            fileName = "gfs.t{0}z.pgrb2.{1}.f{2:03}".format(runHour_str, gribRez, fh)
+            remotePath = "/".join([gfsServer,
+                gfsRemotePath,
+                "gfs.{0}{1}".format(runDate_str, runHour_str)])
+            if (bSkipProcessing):
+                getGribCMD = "postProc='false' "
+            else:
+    #            getGribCMD = "postProc='{0}  -f {1:03} -j 18 {2} --wxTime {3} --epoch {4}' ".format(path.join(ngwxBinPath,"multiTiler"), fh, path.join(gfsPath, "{0}.grib2".format(fileName)), rTimeEpoch, epochVal(runHour))
+                getGribCMD = "postProc='{0} -k -f {1:03} -j {2} --gmtimestamp {3} {4}' ".format(path.join(ngwxBinPath,"multiTiler"), fh, parallelJobCount, rTimeEpoch, path.join(gfsPath, "{0}.grib2".format(fileName)))
+            if (bSkipDownload):
+                getGribCMD += "skipDownload='true' "
+            else: 
+                getGribCMD += "skipDownload='false' "
+            getGribCMD += "remotePath={0} localPath={1} fileName={2} runDate={3} runHour={4} fcHour={5:03} gribRez={6} rTimeEpoch={7} vTimeEpoch={8}  {9}".format(
+                remotePath, gfsPath, fileName, runDate_str,  runHour_str, fh, gribRez, rTimeEpoch, vTimeEpoch, path.join(ngwxBinPath, "getGrib.sh"))
+            if (bDaemon): getGribCMD += " & disown"
+            if (bVerbose): print ("cmd = {0}".format(getGribCMD))
+            if (not bDryRun): os.system(getGribCMD)
+
+    sys.exit(0)
