@@ -135,3 +135,77 @@ def test_fetch_field_other_errors_are_not_run_not_found(
     with pytest.raises(RuntimeError) as info:
         gfs.fetch_field(datetime(2030, 1, 1, 0, tzinfo=UTC), data_dir=tmp_path)
     assert not isinstance(info.value, gfs.RunNotFound)
+
+
+@pytest.mark.parametrize(
+    ("spec", "expected"),
+    [
+        ("0-48:3", list(range(0, 49, 3))),
+        ("24", [24]),
+        ("0,6,12", [0, 6, 12]),
+        ("0-6", [0, 1, 2, 3, 4, 5, 6]),
+        ("12,0-6:6", [0, 6, 12]),
+    ],
+)
+def test_parse_fhrs(spec, expected):
+    assert gfs.parse_fhrs(spec) == expected
+
+
+@pytest.mark.parametrize("bad", ["", "a", "6-0", "0-48:0", "0-48:3:1"])
+def test_parse_fhrs_rejects(bad):
+    with pytest.raises(ValueError):
+        gfs.parse_fhrs(bad)
+
+
+def test_manifest_round_trip(tmp_path):
+    fields = [{"var": "TMP", "level": "2 m above ground"}]
+    assert gfs.read_manifest("2026121012", tmp_path) is None
+    m = gfs.write_manifest("2026121012", [6, 0, 3], fields, tmp_path)
+    assert m == {"run": "2026121012", "fhrs": [0, 3, 6], "fields": fields}
+    path = tmp_path / "gfs" / "2026121012" / "manifest.json"
+    assert path.is_file()
+    assert gfs.read_manifest("2026121012", tmp_path) == m
+    # a second fetch merges hours and fields instead of overwriting
+    more = [{"var": "UGRD", "level": "250 mb"}]
+    m2 = gfs.write_manifest("2026121012", [3, 48], fields + more, tmp_path)
+    assert m2["fhrs"] == [0, 3, 6, 48]
+    assert m2["fields"] == fields + more
+    assert gfs.read_manifest("2026121012", tmp_path) == m2
+
+
+def test_latest_manifest_skips_runs_without_one(tmp_path):
+    gfs.write_manifest("2026121006", [0], [], tmp_path)
+    (tmp_path / "gfs" / "2026121012").mkdir(parents=True)  # newer run, no manifest
+    (tmp_path / "gfs" / "2026121000").mkdir(parents=True)
+    assert gfs.latest_manifest(tmp_path)["run"] == "2026121006"
+    (tmp_path / "gfs" / "2026121012" / "manifest.json").write_text("not json")
+    assert gfs.latest_manifest(tmp_path)["run"] == "2026121006"
+    assert gfs.latest_manifest(tmp_path / "empty") is None
+
+
+def test_cli_fetch_fhrs_writes_manifest(monkeypatch, tmp_path, capsys):
+    run = datetime(2026, 12, 10, 12, tzinfo=UTC)
+    asked: list[int] = []
+
+    def fake_latest(fhr=0, **kwargs):
+        asked.append(fhr)
+        return run
+
+    def fake_fetch(run_, fhr, var, level, data_dir=None):
+        if fhr == 6:
+            raise RuntimeError("upstream 503")
+        p = gfs.field_path(run_, fhr, var, level, tmp_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"GRIB")
+        return p
+
+    monkeypatch.setattr(gfs, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(gfs, "latest_run", fake_latest)
+    monkeypatch.setattr(gfs, "fetch_field", fake_fetch)
+    rc = gfs.main(["fetch", "--latest", "--fhrs", "0-9:3", "--var", "TMP", "--level", "2 m above ground"])
+    assert rc == 1  # f006 failed
+    assert asked == [9]  # latest run must already have the last requested hour
+    assert capsys.readouterr().out.strip() == "2026121012"
+    m = gfs.read_manifest("2026121012", tmp_path)
+    assert m["fhrs"] == [0, 3, 9]
+    assert m["fields"] == [{"var": "TMP", "level": "2 m above ground"}]

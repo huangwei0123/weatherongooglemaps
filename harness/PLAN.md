@@ -166,16 +166,16 @@ Conventions: Python 3.12 via `uv`; all downloads go under the git-ignored `data/
   - `.github/workflows/ci.yml` exists. The CI run itself is **UNVERIFIED** until the user pushes.
 - Out of scope: pre-commit hooks, type checking.
 
-### M3 — Forecast-hour slider, legend, per-layer metadata, Google-mode parity
+### M3 — Forecast-hour slider, legend, per-layer metadata, Google-mode parity — **DONE** (reactivate/M3; Google mode UNVERIFIED, no key)
 - Goal: a slider steps through f000–f048 (every 3 h) of the latest GFS run, with the UTC valid time, a colour legend and a "Not for operational use" note. The controls are driven by `/api/layers`, so M4a's hourly DAFS layers plug in unchanged.
 - Tasks:
-  - [ ] `wogm/gfs.py`: `fetch --fhrs 0-48:3`, and write a manifest `data/gfs/<run>/manifest.json` (`{run, fhrs, fields}`).
-  - [ ] Create `wogm/sources.py`: a `Source` with `name`, `validate_run(run_id)` (GFS: hour % 6 == 0; DAFS later: any hour), `latest_run()`, and `fhrs`. Move the GFS run validation out of `gfs.parse_run_id`'s hard error, or keep it and call it via the source.
-  - [ ] `wogm/layers.py`: add `source`, `fhrs`, `levels` (None for surface), and legend data (`bins` or a continuous range) to `Layer.to_dict()`.
-  - [ ] `wogm/app.py`: `FHRS` comes from the layer (t2m: 0–48 step 3). Make `/api/runs/latest?source=gfs` read the manifest (falling back to discovery). Add `/api/layers/{name}/legend` (JSON colour stops; PNG optional). Accept an optional `?level=` (validated against `layer.levels`; 400 if given for a surface layer, 404 for an unknown level), and add a level segment to the cache path.
-  - [ ] `web/main.js`, `web/index.html`, `web/style.css`: add an `<input type=range>` over the layer's fhrs, a valid-time label (`run + fhr`, UTC), an opacity control, a legend from the legend endpoint, keyboard arrows, a footer note "Not for operational use. Data: NOAA." Support the URL parameters `?layer=&fhr=&level=` (needed for headless screenshots).
-  - [ ] Google mode: add a NOAA attribution control (a custom control div), and handle z > 7 consistently with Leaflet. Either request the parent z7 tile and scale it in `getTileUrl` (not possible for `ImageMapType`), or keep the overlay at `maxZoom` 7 and state in the README that the Google overlay hides above z7. Pick the second unless the first proves simple; document either way.
-  - [ ] Tests: manifest round-trip (`tests/test_gfs.py`); the legend endpoint, `fhr` outside the list → 404, and `level` on a surface layer → 400 (`tests/test_app.py`).
+  - [x] `wogm/gfs.py`: `fetch --fhrs 0-48:3`, and write a manifest `data/gfs/<run>/manifest.json` (`{run, fhrs, fields}`).
+  - [x] Create `wogm/sources.py`: a `Source` with `name`, `validate_run(run_id)` (GFS: hour % 6 == 0; DAFS later: any hour), `latest_run()`, and `fhrs`. Move the GFS run validation out of `gfs.parse_run_id`'s hard error, or keep it and call it via the source.
+  - [x] `wogm/layers.py`: add `source`, `fhrs`, `levels` (None for surface), and legend data (`bins` or a continuous range) to `Layer.to_dict()`.
+  - [x] `wogm/app.py`: `FHRS` comes from the layer (t2m: 0–48 step 3). Make `/api/runs/latest?source=gfs` read the manifest (falling back to discovery). Add `/api/layers/{name}/legend` (JSON colour stops; PNG optional). Accept an optional `?level=` (validated against `layer.levels`; 400 if given for a surface layer, 404 for an unknown level), and add a level segment to the cache path.
+  - [x] `web/main.js`, `web/index.html`, `web/style.css`: add an `<input type=range>` over the layer's fhrs, a valid-time label (`run + fhr`, UTC), an opacity control, a legend from the legend endpoint, keyboard arrows, a footer note "Not for operational use. Data: NOAA." Support the URL parameters `?layer=&fhr=&level=` (needed for headless screenshots).
+  - [x] Google mode: add a NOAA attribution control (a custom control div), and handle z > 7 consistently with Leaflet. Either request the parent z7 tile and scale it in `getTileUrl` (not possible for `ImageMapType`), or keep the overlay at `maxZoom` 7 and state in the README that the Google overlay hides above z7. Pick the second unless the first proves simple; document either way.
+  - [x] Tests: manifest round-trip (`tests/test_gfs.py`); the legend endpoint, `fhr` outside the list → 404, and `level` on a surface layer → 400 (`tests/test_app.py`).
 - Acceptance criteria:
   - After `uv run python -m wogm.gfs fetch --latest --fhrs 0-48:3 --var TMP --level "2 m above ground"`, `curl -s http://127.0.0.1:8000/api/runs/latest?source=gfs` lists 17 fhrs.
   - `curl -s -o data/f00.png http://127.0.0.1:8000/tiles/t2m/latest/0/2/1/1.png` and `.../latest/24/2/1/1.png -o data/f24.png` both give 200, and `git hash-object data/f00.png data/f24.png` prints two different hashes.

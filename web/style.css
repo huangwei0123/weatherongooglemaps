@@ -4,30 +4,126 @@ html, body {
   font-family: system-ui, sans-serif;
 }
 
+/* keep the hidden attribute effective on elements styled with display: flex */
+[hidden] {
+  display: none !important;
+}
+
 #map {
   position: absolute;
   inset: 0;
 }
 
-#panel {
-  z-index: 1000; /* above Leaflet panes */
+/* Floating boxes sit above the Leaflet panes (z-index 400-800) and Google controls. */
+#panel, #legend, #message, #disclaimer {
+  z-index: 1000;
   position: absolute;
-  top: 10px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: rgba(255, 255, 255, 0.9);
-  padding: 6px 12px;
+  background: rgba(255, 255, 255, 0.92);
   border-radius: 6px;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
-  font-size: 14px;
+  font-size: 13px;
+}
+
+#panel {
+  top: 10px;
+  right: 10px;
+  padding: 8px 12px;
   display: flex;
-  gap: 10px;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 18em;
+}
+
+#panel .row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#panel label {
+  min-width: 4.5em;
+  color: #333;
+}
+
+#panel input[type="range"] {
+  flex: 1;
+}
+
+#layer-title {
+  font-size: 14px;
+}
+
+#run-info {
+  color: #555;
+}
+
+#fhr-label, #opacity-label {
+  font-variant-numeric: tabular-nums;
+  min-width: 3em;
+  text-align: right;
+}
+
+#valid-time {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+#legend {
+  left: 10px;
+  bottom: 40px;
+  padding: 6px 10px 4px;
+  width: 260px;
+}
+
+#legend-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+#legend-bar {
+  height: 12px;
+  border: 1px solid rgba(0, 0, 0, 0.3);
+  display: flex;
+}
+
+#legend-bar .swatch {
+  flex: 1;
+}
+
+#legend-ticks {
+  position: relative;
+  height: 14px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  margin-top: 2px;
+}
+
+/* each tick is centred on its stop; the end labels stay inside the box */
+#legend-ticks span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+#legend-ticks span.first {
+  transform: none;
+}
+
+#legend-ticks span.last {
+  transform: translateX(-100%);
+}
+
+#disclaimer {
+  left: 10px;
+  bottom: 10px;
+  padding: 3px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #7a1c1c;
 }
 
 #message {
-  z-index: 1000;
-  position: absolute;
-  bottom: 30px;
+  bottom: 70px;
   left: 50%;
   transform: translateX(-50%);
   max-width: 36em;
@@ -35,6 +131,14 @@ html, body {
   color: #664d03;
   border: 1px solid #ffe69c;
   padding: 10px 14px;
-  border-radius: 6px;
   font-size: 14px;
+}
+
+/* Google mode: NOAA attribution custom control */
+.gm-attribution {
+  background: rgba(255, 255, 255, 0.8);
+  font: 10px Roboto, Arial, sans-serif;
+  padding: 0 6px;
+  margin: 0 0 2px;
+  line-height: 14px;
 }

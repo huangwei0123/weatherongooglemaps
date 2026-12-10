@@ -8,11 +8,16 @@ before it reaches AWS).
 CLI::
 
     python -m wogm.gfs fetch --latest --fhr 0 --var TMP --level "2 m above ground"
+    python -m wogm.gfs fetch --latest --fhrs 0-48:3 --var TMP --level "2 m above ground"
+
+Every fetch also records what is cached in ``data/gfs/<run>/manifest.json``
+(``{"run", "fhrs", "fields"}``), which ``/api/runs/latest`` reads.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -227,6 +232,74 @@ def open_field(path: Path) -> xr.DataArray:
         return ds[names[0]].load()
 
 
+MANIFEST_NAME = "manifest.json"
+
+
+def parse_fhrs(spec: str) -> list[int]:
+    """Forecast-hour spec -> sorted unique hours.
+
+    Accepts ``"24"``, ``"0,3,6"``, ``"0-48"`` (step 1) and ``"0-48:3"``, and
+    comma-separated combinations of those.
+    """
+    out: set[int] = set()
+    for part in spec.split(","):
+        part = part.strip()
+        m = re.fullmatch(r"(\d+)(?:-(\d+)(?::(\d+))?)?", part)
+        if not m:
+            raise ValueError(f"bad forecast-hour spec {part!r} (use e.g. 0-48:3 or 0,6,12)")
+        start = int(m.group(1))
+        stop = int(m.group(2)) if m.group(2) is not None else start
+        step = int(m.group(3)) if m.group(3) is not None else 1
+        if stop < start or step < 1:
+            raise ValueError(f"bad forecast-hour range {part!r}")
+        out.update(range(start, stop + 1, step))
+    return sorted(out)
+
+
+def manifest_path(run: str, data_dir: Path | None = None) -> Path:
+    return (data_dir or DATA_DIR) / "gfs" / run / MANIFEST_NAME
+
+
+def read_manifest(run: str, data_dir: Path | None = None) -> dict | None:
+    """The manifest of a cached run, or ``None`` if it is missing or unreadable."""
+    path = manifest_path(run, data_dir)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("run") != run or not isinstance(data.get("fhrs"), list):
+        return None
+    return data
+
+
+def write_manifest(
+    run: str, fhrs: list[int], fields: list[dict[str, str]], data_dir: Path | None = None
+) -> dict:
+    """Merge ``fhrs``/``fields`` into ``data/gfs/<run>/manifest.json`` (atomic) and return it."""
+    old = read_manifest(run, data_dir) or {"fhrs": [], "fields": []}
+    merged_fields = list(old.get("fields", []))
+    for f in fields:
+        if f not in merged_fields:
+            merged_fields.append(f)
+    manifest = {
+        "run": run,
+        "fhrs": sorted(set(old["fhrs"]) | set(fhrs)),
+        "fields": merged_fields,
+    }
+    text = json.dumps(manifest, indent=2) + "\n"
+    _write_atomic(manifest_path(run, data_dir), text.encode("utf-8"))
+    return manifest
+
+
+def latest_manifest(data_dir: Path | None = None) -> dict | None:
+    """Manifest of the newest cached run that has one."""
+    for run in local_runs(data_dir):
+        m = read_manifest(run, data_dir)
+        if m is not None:
+            return m
+    return None
+
+
 def local_runs(data_dir: Path | None = None) -> list[str]:
     """Run ids present in the cache, newest first."""
     base = (data_dir or DATA_DIR) / "gfs"
@@ -238,11 +311,25 @@ def local_runs(data_dir: Path | None = None) -> list[str]:
 
 
 def _cmd_fetch(args: argparse.Namespace) -> int:
-    run = latest_run() if args.latest else parse_run_id(args.run)
-    path = fetch_field(run, args.fhr, args.var, args.level)
+    fhrs = parse_fhrs(args.fhrs) if args.fhrs is not None else [args.fhr]
+    # For --latest, require the last requested hour so the whole range comes from one run.
+    run = latest_run(fhr=max(fhrs)) if args.latest else parse_run_id(args.run)
     print(run_id(run))
-    print(f"{path} ({path.stat().st_size} bytes)", file=sys.stderr)
-    return 0
+    done: list[int] = []
+    failed: list[str] = []
+    for fhr in fhrs:
+        try:
+            path = fetch_field(run, fhr, args.var, args.level)
+        except RuntimeError as exc:
+            failed.append(f"f{fhr:03d}: {exc}")
+            print(f"FAILED f{fhr:03d}: {exc}", file=sys.stderr)
+            continue
+        done.append(fhr)
+        print(f"{path} ({path.stat().st_size} bytes)", file=sys.stderr)
+    if done:
+        m = write_manifest(run_id(run), done, [{"var": args.var, "level": args.level}])
+        print(f"{manifest_path(run_id(run))}: {len(m['fhrs'])} fhrs", file=sys.stderr)
+    return 1 if failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -252,7 +339,9 @@ def main(argv: list[str] | None = None) -> int:
     which = f.add_mutually_exclusive_group(required=True)
     which.add_argument("--latest", action="store_true", help="newest cycle available on AWS")
     which.add_argument("--run", help="cycle as YYYYMMDDHH")
-    f.add_argument("--fhr", type=int, default=0)
+    hours = f.add_mutually_exclusive_group()
+    hours.add_argument("--fhr", type=int, default=0, help="one forecast hour (default 0)")
+    hours.add_argument("--fhrs", help="forecast hours, e.g. 0-48:3 or 0,6,12")
     f.add_argument("--var", default="TMP")
     f.add_argument("--level", default="2 m above ground")
     f.set_defaults(func=_cmd_fetch)

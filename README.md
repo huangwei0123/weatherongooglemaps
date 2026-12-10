@@ -22,7 +22,7 @@ aviation-weather tile system (NCL + G-WAN). The legacy code is archived under
 | CLI to pre-fetch a GRIB2 field (`python -m wogm.gfs fetch`) | Working |
 | Offline test suite (33 tests) | Working |
 | Archive legacy code into `legacy/` (M2) | Done |
-| Forecast-hour time slider f000–f048, legend (M3) | Planned |
+| Forecast-hour slider f000–f048 (every 3 h), valid time, legend, opacity, "not for operational use" note (M3) | Working (Leaflet checked in a headless browser) |
 | Flight-level wind speed and temperature (M4) | Planned |
 | Live PIREPs from aviationweather.gov (M5) | Planned |
 | SIGMET / G-AIRMET polygons (M6) | Planned |
@@ -51,9 +51,14 @@ Optional: pre-fetch the field before starting the server:
 
 ```sh
 uv run python -m wogm.gfs fetch --latest --fhr 0 --var TMP --level "2 m above ground"
+# or the whole slider range (17 files, about 15 MB):
+uv run python -m wogm.gfs fetch --latest --fhrs 0-48:3 --var TMP --level "2 m above ground"
 ```
 
-It prints the run id (e.g. `2026120918`) on stdout and the file path and size on stderr.
+It prints the run id (e.g. `2026120918`) on stdout and the file paths and sizes on stderr,
+and records the fetched hours in `data/gfs/<run>/manifest.json`. `/api/runs/latest` prefers
+the newest manifest younger than 48 h. The page accepts `?layer=t2m&fhr=24` (and `&level=`
+for layers with flight levels); the left/right arrow keys step the forecast hour.
 
 ### Configuration (optional, Google Maps)
 
@@ -89,6 +94,10 @@ and the page uses Leaflet + OpenStreetMap. Server-side options are listed in
    `web/config.local.js` are all in `.gitignore`.
 
 Google mode has not been tested in a browser yet (see `harness/WORKLOG.md`).
+In Google mode the weather overlay is drawn only up to **zoom 7** (the highest zoom the
+server renders) and is hidden when you zoom in further; a notice on the page says so.
+Google's `ImageMapType` cannot upscale a parent tile the way Leaflet's `maxNativeZoom`
+does. The NOAA attribution is shown as a custom map control.
 
 ## Project layout
 

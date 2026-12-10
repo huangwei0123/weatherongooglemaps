@@ -1,17 +1,27 @@
-// wogm front-end: one GFS tile overlay on a Leaflet/OSM map (default) or Google Maps (optional).
+// wogm front-end: weather tile overlays on a Leaflet/OSM map (default) or Google Maps (optional).
+// Controls (forecast-hour slider, level, opacity, legend) are driven by /api/layers, so any
+// layer the server lists (GFS 3-hourly, DAFS hourly, ...) works without front-end changes.
+// URL parameters: ?layer=t2m&fhr=24&level=FL340
 
-const LAYER = "t2m";
-const RUN = "latest";
-const FHR = 0;
-const MAX_ZOOM = 7;
+const MAX_ZOOM = 7; // the server renders z0-z7
 const DEFAULT_OPACITY = 0.6;
+const SOURCE_ATTRIBUTION = {
+  gfs: 'Weather: <a href="https://www.nco.ncep.noaa.gov/pmb/products/gfs/">NOAA GFS</a>',
+};
+const DEFAULT_ATTRIBUTION = 'Weather: <a href="https://www.weather.gov/">NOAA/NWS</a>';
 
 const config = window.WOGM_CONFIG ?? { MAPS_API_KEY: "", MAP_ID: "" };
+const $ = (id) => document.getElementById(id);
+
+// Current selection; the overlay URL is derived from it.
+const state = { layer: null, run: "latest", fhrIndex: 0, level: null, opacity: DEFAULT_OPACITY };
+// Map adapter set by startLeaflet / startGoogle: { refresh(), setOpacity(o) }.
+let overlay = null;
 
 function showMessage(text) {
-  const el = document.getElementById("message");
+  const el = $("message");
   el.textContent = text;
-  el.hidden = false;
+  el.hidden = !text;
 }
 
 // Google's dynamic library import bootstrap
@@ -43,33 +53,229 @@ async function fetchJSON(url) {
   return r.json();
 }
 
-function tileUrl(coord, zoom) {
-  const n = 1 << zoom;
-  if (coord.y < 0 || coord.y >= n) return null;
-  const x = ((coord.x % n) + n) % n; // wrap around the antimeridian
-  return `/tiles/${LAYER}/${RUN}/${FHR}/${zoom}/${x}/${coord.y}.png`;
+// ---------- state helpers ----------
+
+function currentFhr() {
+  return state.layer ? state.layer.fhrs[state.fhrIndex] : 0;
+}
+
+function tilePath() {
+  const level = state.level ? `?level=${encodeURIComponent(state.level)}` : "";
+  return { prefix: `/tiles/${state.layer.name}/${state.run}/${currentFhr()}`, query: level };
+}
+
+function attributionFor(layer) {
+  return SOURCE_ATTRIBUTION[layer?.source] ?? DEFAULT_ATTRIBUTION;
+}
+
+function pad3(n) {
+  return String(n).padStart(3, "0");
+}
+
+function runDate(run) {
+  // "2026121012" -> Date (UTC)
+  return new Date(Date.UTC(+run.slice(0, 4), +run.slice(4, 6) - 1, +run.slice(6, 8), +run.slice(8, 10)));
 }
 
 function formatRun(run) {
-  // "2026120918" -> "2026-12-09 18Z"
+  // "2026121012" -> "2026-12-10 12Z"
   return `${run.slice(0, 4)}-${run.slice(4, 6)}-${run.slice(6, 8)} ${run.slice(8, 10)}Z`;
 }
 
-async function updatePanel() {
-  try {
-    const [layers, latest] = await Promise.all([fetchJSON("/api/layers"), fetchJSON("/api/runs/latest")]);
-    const layer = layers.find((l) => l.name === LAYER);
-    if (layer) {
-      document.getElementById("layer-title").textContent = `${layer.title} (${layer.units})`;
-    }
-    document.getElementById("run-info").textContent = `GFS 0.25° run ${formatRun(latest.run)} f${String(FHR).padStart(3, "0")}`;
-    return layer;
-  } catch (err) {
-    document.getElementById("run-info").textContent = "run info unavailable";
-    console.error(err);
-    return null;
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+function formatValid(run, fhr) {
+  if (!/^\d{10}$/.test(run)) return "Valid —";
+  const d = new Date(runDate(run).getTime() + fhr * 3600e3);
+  const iso = d.toISOString(); // YYYY-MM-DDTHH:MM:SS.sssZ, always UTC
+  return `Valid ${WEEKDAYS[d.getUTCDay()]} ${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+}
+
+function syncUrl() {
+  const p = new URLSearchParams(location.search);
+  p.set("layer", state.layer.name);
+  p.set("fhr", String(currentFhr()));
+  if (state.level) p.set("level", state.level);
+  else p.delete("level");
+  history.replaceState(null, "", `${location.pathname}?${p}`);
+}
+
+function updateLabels() {
+  const fhr = currentFhr();
+  $("fhr-label").textContent = `f${pad3(fhr)}`;
+  $("valid-time").textContent = formatValid(state.run, fhr);
+  $("fhr").value = String(state.fhrIndex);
+  $("fhr").setAttribute("aria-valuetext", `f${pad3(fhr)}, ${formatValid(state.run, fhr)}`);
+}
+
+function selectionChanged() {
+  updateLabels();
+  syncUrl();
+  overlay?.refresh();
+}
+
+function stepFhr(delta) {
+  if (!state.layer) return;
+  const next = Math.min(state.layer.fhrs.length - 1, Math.max(0, state.fhrIndex + delta));
+  if (next !== state.fhrIndex) {
+    state.fhrIndex = next;
+    selectionChanged();
   }
 }
+
+// ---------- legend ----------
+
+function formatValue(v) {
+  return Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+}
+
+async function renderLegend(layer) {
+  const box = $("legend");
+  try {
+    const lg = await fetchJSON(`/api/layers/${encodeURIComponent(layer.name)}/legend`);
+    $("legend-title").textContent = `${lg.title} (${lg.units})`;
+    const bar = $("legend-bar");
+    const ticks = $("legend-ticks");
+    ticks.replaceChildren();
+    if (lg.type === "bins") {
+      // one swatch per bin, labelled with its lower edge
+      bar.style.background = "none";
+      bar.replaceChildren(
+        ...lg.stops.map((s) => {
+          const sw = document.createElement("span");
+          sw.className = "swatch";
+          sw.style.background = s.color;
+          return sw;
+        }),
+      );
+      lg.stops.forEach((s, i) => {
+        const t = document.createElement("span");
+        t.textContent = `≥${formatValue(s.value)}`;
+        t.style.left = `${(((i + 0.5) / lg.stops.length) * 100).toFixed(1)}%`; // swatch centre
+        ticks.append(t);
+      });
+    } else {
+      bar.replaceChildren();
+      const n = lg.stops.length - 1;
+      bar.style.background = `linear-gradient(to right, ${lg.stops
+        .map((s, i) => `${s.color} ${((i / n) * 100).toFixed(1)}%`)
+        .join(", ")})`;
+      // label every other stop (and the last) to keep the ticks readable
+      lg.stops.forEach((s, i) => {
+        if (i % 2 && i !== n) return;
+        const t = document.createElement("span");
+        t.textContent = formatValue(s.value);
+        t.style.left = `${((i / n) * 100).toFixed(1)}%`;
+        if (i === 0) t.classList.add("first");
+        if (i === n) t.classList.add("last");
+        ticks.append(t);
+      });
+    }
+    box.hidden = false;
+  } catch (err) {
+    console.error(err);
+    box.hidden = true;
+  }
+}
+
+// ---------- controls ----------
+
+function setupControls(layer) {
+  const fhr = $("fhr");
+  fhr.max = String(layer.fhrs.length - 1);
+  fhr.disabled = layer.fhrs.length < 2;
+  fhr.addEventListener("input", () => {
+    state.fhrIndex = Number(fhr.value);
+    selectionChanged();
+  });
+
+  const levelRow = $("level-row");
+  if (layer.levels?.length) {
+    const sel = $("level");
+    sel.replaceChildren(
+      ...layer.levels.map((lv) => {
+        const o = document.createElement("option");
+        o.value = o.textContent = lv;
+        return o;
+      }),
+    );
+    sel.value = state.level;
+    sel.addEventListener("change", () => {
+      state.level = sel.value;
+      selectionChanged();
+    });
+    levelRow.hidden = false;
+  } else {
+    levelRow.hidden = true;
+  }
+
+  const op = $("opacity");
+  op.value = String(Math.round(state.opacity * 100));
+  $("opacity-label").textContent = `${op.value}%`;
+  op.addEventListener("input", () => {
+    state.opacity = Number(op.value) / 100;
+    $("opacity-label").textContent = `${op.value}%`;
+    overlay?.setOpacity(state.opacity);
+  });
+
+  // Left/right (or down/up) arrows step the forecast hour unless a form control has focus,
+  // where the browser's own arrow handling applies.
+  document.addEventListener("keydown", (ev) => {
+    if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLSelectElement) return;
+    if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+    if (ev.key === "ArrowRight" || ev.key === "PageUp") {
+      stepFhr(1);
+      ev.preventDefault();
+    } else if (ev.key === "ArrowLeft" || ev.key === "PageDown") {
+      stepFhr(-1);
+      ev.preventDefault();
+    }
+  });
+}
+
+// Resolve layer / level / fhr from /api/layers, /api/runs/latest and the URL parameters.
+async function initState() {
+  const params = new URLSearchParams(location.search);
+  const layers = await fetchJSON("/api/layers");
+  if (!layers.length) throw new Error("the server lists no layers");
+  const wanted = params.get("layer");
+  let layer = layers.find((l) => l.name === wanted);
+  if (wanted && !layer) showMessage(`Unknown layer "${wanted}"; showing ${layers[0].name}.`);
+  layer ??= layers[0];
+  state.layer = layer;
+  state.opacity = layer.alpha ?? DEFAULT_OPACITY;
+
+  if (layer.levels?.length) {
+    const lv = (params.get("level") || "").toUpperCase();
+    state.level = layer.levels.includes(lv) ? lv : (layer.default_level ?? layer.levels[0]);
+  }
+
+  const wantFhr = params.has("fhr") ? Number(params.get("fhr")) : layer.fhrs[0];
+  let idx = layer.fhrs.indexOf(wantFhr);
+  if (idx < 0) {
+    // nearest available hour
+    idx = layer.fhrs.reduce((best, h, i) => (Math.abs(h - wantFhr) < Math.abs(layer.fhrs[best] - wantFhr) ? i : best), 0);
+    if (params.has("fhr")) showMessage(`f${pad3(wantFhr)} is not available for ${layer.name}; showing f${pad3(layer.fhrs[idx])}.`);
+  }
+  state.fhrIndex = idx;
+
+  $("layer-title").textContent = `${layer.title} (${layer.units})`;
+  try {
+    const latest = await fetchJSON(`/api/runs/latest?source=${encodeURIComponent(layer.source)}`);
+    state.run = latest.run; // explicit run id: all tiles of a session come from one run
+    $("run-info").textContent = `${layer.source.toUpperCase()} run ${formatRun(latest.run)}`;
+  } catch (err) {
+    console.error(err);
+    state.run = "latest";
+    $("run-info").textContent = "run info unavailable";
+  }
+  setupControls(layer);
+  updateLabels();
+  syncUrl();
+  renderLegend(layer);
+}
+
+// ---------- map providers ----------
 
 // Free mode: Leaflet + OpenStreetMap basemap, no key or billing account needed.
 // Pinned version with Subresource Integrity hashes (checked against unpkg 2026-12-09).
@@ -93,56 +299,92 @@ function loadLeaflet() {
   });
 }
 
-async function startLeaflet(layerPromise) {
+async function startLeaflet() {
   const L = await loadLeaflet();
-  const map = L.map("map", { center: [30, 0], zoom: 2, worldCopyJump: true });
+  // keyboard: false -> the arrow keys step the forecast hour instead of panning the map.
+  const map = L.map("map", { center: [30, 0], zoom: 2, worldCopyJump: true, keyboard: false });
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 12,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   }).addTo(map);
-  const layer = await layerPromise;
-  L.tileLayer(`/tiles/${LAYER}/${RUN}/${FHR}/{z}/{x}/{y}.png`, {
+  const url = () => {
+    const { prefix, query } = tilePath();
+    return `${prefix}/{z}/{x}/{y}.png${query}`;
+  };
+  const layer = L.tileLayer(url(), {
     maxNativeZoom: MAX_ZOOM, // the server renders up to z7; Leaflet upscales beyond that
     maxZoom: 12,
-    opacity: layer?.alpha ?? DEFAULT_OPACITY,
-    attribution: 'Weather: <a href="https://www.nco.ncep.noaa.gov/pmb/products/gfs/">NOAA GFS</a>',
+    opacity: state.opacity,
+    attribution: attributionFor(state.layer),
   }).addTo(map);
+  overlay = {
+    refresh: () => layer.setUrl(url()),
+    setOpacity: (o) => layer.setOpacity(o),
+  };
 }
 
-async function main() {
-  const layerPromise = updatePanel();
-
-  // MAP_PROVIDER: "google" or "leaflet"; default is Google when a key is set, otherwise free Leaflet.
-  const provider = config.MAP_PROVIDER || (config.MAPS_API_KEY ? "google" : "leaflet");
-  if (provider === "leaflet") {
-    return startLeaflet(layerPromise);
-  }
-  if (!config.MAPS_API_KEY) {
-    showMessage("MAP_PROVIDER is \"google\" but no MAPS_API_KEY is set in web/config.local.js.");
-    return;
-  }
+// Google mode. ImageMapType cannot scale a parent tile, so the overlay is limited to
+// z0-z7 (maxZoom) and is hidden above z7; a notice says so. See README "Google Maps".
+async function startGoogle() {
   installMapsLoader({ key: config.MAPS_API_KEY, v: "weekly" });
-
   const { Map, ImageMapType } = await google.maps.importLibrary("maps");
   const mapOptions = {
     center: { lat: 30, lng: 0 },
     zoom: 2,
     mapTypeId: "terrain",
     streetViewControl: false,
+    keyboardShortcuts: false, // the arrow keys step the forecast hour
   };
   if (config.MAP_ID) mapOptions.mapId = config.MAP_ID;
-  const map = new Map(document.getElementById("map"), mapOptions);
+  const map = new Map($("map"), mapOptions);
 
-  const layer = await layerPromise;
-  const overlay = new ImageMapType({
-    getTileUrl: tileUrl,
-    tileSize: new google.maps.Size(256, 256),
-    maxZoom: MAX_ZOOM,
-    minZoom: 0,
-    opacity: layer?.alpha ?? DEFAULT_OPACITY,
-    name: LAYER,
-  });
-  map.overlayMapTypes.push(overlay);
+  // NOAA attribution as a custom control (Google draws its own basemap attribution).
+  const attribution = document.createElement("div");
+  attribution.className = "gm-attribution";
+  attribution.innerHTML = attributionFor(state.layer);
+  map.controls[google.maps.ControlPosition.BOTTOM_RIGHT].push(attribution);
+
+  const makeOverlay = () =>
+    new ImageMapType({
+      getTileUrl: (coord, zoom) => {
+        const n = 1 << zoom;
+        if (zoom > MAX_ZOOM || coord.y < 0 || coord.y >= n) return null;
+        const x = ((coord.x % n) + n) % n; // wrap around the antimeridian
+        const { prefix, query } = tilePath();
+        return `${prefix}/${zoom}/${x}/${coord.y}.png${query}`;
+      },
+      tileSize: new google.maps.Size(256, 256),
+      maxZoom: MAX_ZOOM,
+      minZoom: 0,
+      opacity: state.opacity,
+      name: state.layer.name,
+    });
+  let current = makeOverlay();
+  map.overlayMapTypes.push(current);
+  overlay = {
+    // ImageMapType caches tiles per instance, so a new selection needs a new instance.
+    refresh: () => {
+      current = makeOverlay();
+      map.overlayMapTypes.setAt(0, current);
+    },
+    setOpacity: (o) => current.setOpacity(o),
+  };
+
+  const zoomNotice = () =>
+    showMessage(map.getZoom() > MAX_ZOOM ? `The weather overlay is available up to zoom ${MAX_ZOOM}; zoom out to see it.` : "");
+  map.addListener("zoom_changed", zoomNotice);
+}
+
+async function main() {
+  // MAP_PROVIDER: "google" or "leaflet"; default is Google when a key is set, otherwise free Leaflet.
+  const provider = config.MAP_PROVIDER || (config.MAPS_API_KEY ? "google" : "leaflet");
+  if (provider !== "leaflet" && !config.MAPS_API_KEY) {
+    showMessage('MAP_PROVIDER is "google" but no MAPS_API_KEY is set in web/config.local.js.');
+    return;
+  }
+  await initState();
+  if (provider === "leaflet") await startLeaflet();
+  else await startGoogle();
 }
 
 main().catch((err) => {
