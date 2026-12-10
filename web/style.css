@@ -105,6 +105,17 @@ html, body {
   white-space: nowrap;
 }
 
+/* binned legends with category labels: "light" above "≥0.15" */
+#legend-ticks.two-line {
+  height: 28px;
+}
+
+#legend-ticks.two-line span {
+  white-space: pre;
+  text-align: center;
+  line-height: 13px;
+}
+
 #legend-ticks span.first {
   transform: none;
 }

@@ -16,7 +16,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from wogm import gfs
+from wogm import dafs, gfs
 from wogm.layers import LAYERS, Layer, legend
 from wogm.render import render_tile
 from wogm.sources import SOURCES, Source
@@ -27,6 +27,8 @@ WEB_DIR = gfs.REPO_ROOT / "web"
 MAX_ZOOM = 7
 LATEST_TTL_S = 600.0
 SURFACE_DIR = "sfc"  # cache-path level segment for layers without levels
+# In-memory field cache bound: a 3 km DAFS field is ~7.6 MB (float32), a GFS 0.25° field ~4-8 MB.
+FIELD_CACHE_BYTES = 200 * 1024 * 1024
 
 CONFIG_STUB = (
     'window.WOGM_CONFIG = { MAP_PROVIDER: "", MAPS_API_KEY: "", MAP_ID: "" };\n'
@@ -45,7 +47,7 @@ app = FastAPI(
 
 _lock = threading.Lock()
 _latest: dict[str, tuple[float, str]] = {}  # source name -> (monotonic time, discovered run id)
-_fields: dict[tuple[str, str, int, str, str, str], xr.DataArray] = {}
+_fields: dict[tuple[str, str | None, str, int, str, str], xr.DataArray] = {}  # insertion order = LRU order
 
 
 def data_dir() -> Path:
@@ -83,7 +85,7 @@ def latest_run_info(source: Source) -> dict:
             rid, origin = discover_latest_run(source), "discovery"
             _latest[source.name] = (now, rid)
         except Exception as exc:  # network down etc.
-            local = gfs.local_runs(data_dir()) if source.name == "gfs" else []
+            local = source.local_runs(data_dir())
             if not local:
                 raise HTTPException(503, f"cannot determine latest {source.title} run: {exc}") from exc
             log.warning("latest-run discovery failed (%s); using cached run %s", exc, local[0])
@@ -98,28 +100,40 @@ def latest_run_id(source: Source) -> str:
 def load_field(layer: Layer, run: str, fhr: int, level: str | None = None) -> xr.DataArray:
     """Fetch (if needed) and open the GRIB field behind a layer. Monkeypatched in tests.
 
-    ``level`` is a flight level for layers with levels (M4a/M4); surface layers get ``None``.
+    ``level`` is a flight level such as ``"FL340"`` for layers with levels; surface layers get ``None``.
     """
+    if layer.source == "dafs":
+        if layer.product is None:
+            raise ValueError(f"DAFS layer {layer.name} has no product")
+        path = dafs.fetch_field(dafs.parse_run_id(run), layer.product, fhr, layer.var, level, data_dir())
+        return dafs.open_field(path)
     path = gfs.fetch_field(gfs.parse_run_id(run), fhr, layer.var, layer.level, data_dir())
     return gfs.open_field(path)
 
 
+def _cache_bytes() -> int:
+    return sum(int(da.nbytes) for da in _fields.values())
+
+
 def get_field(layer: Layer, run: str, fhr: int, level: str | None = None) -> xr.DataArray:
-    key = (layer.source, run, fhr, layer.var, layer.level, level or SURFACE_DIR)
+    key = (layer.source, layer.product, run, fhr, layer.var, level or layer.level)
     with _lock:
-        if key not in _fields:
-            try:
-                _fields[key] = load_field(layer, run, fhr, level)
-            except HTTPException:
-                raise
-            except gfs.RunNotFound as exc:
-                raise HTTPException(404, str(exc)) from exc
-            except Exception as exc:
-                raise HTTPException(502, f"could not load {layer.source.upper()} field: {exc}") from exc
-            # keep memory bounded: a 0.25 deg global field is ~8 MB as float64
-            while len(_fields) > 8:
-                _fields.pop(next(iter(_fields)))
-        return _fields[key]
+        if key in _fields:
+            _fields[key] = _fields.pop(key)  # mark as most recently used
+            return _fields[key]
+        try:
+            da = load_field(layer, run, fhr, level)
+        except HTTPException:
+            raise
+        except gfs.RunNotFound as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, f"could not load {layer.source.upper()} field: {exc}") from exc
+        _fields[key] = da
+        # keep memory bounded by bytes (evict least recently used, keep at least the new field)
+        while len(_fields) > 1 and _cache_bytes() > FIELD_CACHE_BYTES:
+            _fields.pop(next(iter(_fields)))
+        return da
 
 
 @app.get("/api/layers")

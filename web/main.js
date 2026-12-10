@@ -1,12 +1,13 @@
 // wogm front-end: weather tile overlays on a Leaflet/OSM map (default) or Google Maps (optional).
-// Controls (forecast-hour slider, level, opacity, legend) are driven by /api/layers, so any
-// layer the server lists (GFS 3-hourly, DAFS hourly, ...) works without front-end changes.
-// URL parameters: ?layer=t2m&fhr=24&level=FL340
+// Controls (layer, level, forecast-hour slider, opacity, legend) are driven by /api/layers, so any
+// layer the server lists (GFS 3-hourly, DAFS hourly GTG/IFI, ...) works without front-end changes.
+// URL parameters: ?layer=gtg_edr&fhr=3&level=FL340
 
 const MAX_ZOOM = 7; // the server renders z0-z7
 const DEFAULT_OPACITY = 0.6;
 const SOURCE_ATTRIBUTION = {
   gfs: 'Weather: <a href="https://www.nco.ncep.noaa.gov/pmb/products/gfs/">NOAA GFS</a>',
+  dafs: 'Weather: <a href="https://nomads.ncep.noaa.gov/pub/data/nccf/com/dafs/prod/">NOAA/NWS DAFS (GTG v4, IFI v2)</a>',
 };
 const DEFAULT_ATTRIBUTION = 'Weather: <a href="https://www.weather.gov/">NOAA/NWS</a>';
 
@@ -14,8 +15,10 @@ const config = window.WOGM_CONFIG ?? { MAPS_API_KEY: "", MAP_ID: "" };
 const $ = (id) => document.getElementById(id);
 
 // Current selection; the overlay URL is derived from it.
-const state = { layer: null, run: "latest", fhrIndex: 0, level: null, opacity: DEFAULT_OPACITY };
-// Map adapter set by startLeaflet / startGoogle: { refresh(), setOpacity(o) }.
+const state = { layers: [], layer: null, run: "latest", fhrIndex: 0, level: null, opacity: DEFAULT_OPACITY };
+// Latest run per source ("gfs", "dafs"), fetched once per page load.
+const runs = new Map();
+// Map adapter set by startLeaflet / startGoogle: { refresh(), setOpacity(o), setAttribution(html) }.
 let overlay = null;
 
 function showMessage(text) {
@@ -62,6 +65,11 @@ function currentFhr() {
 function tilePath() {
   const level = state.level ? `?level=${encodeURIComponent(state.level)}` : "";
   return { prefix: `/tiles/${state.layer.name}/${state.run}/${currentFhr()}`, query: level };
+}
+
+// Initial view: CONUS for the regional DAFS layers, the world otherwise.
+function initialView(layer) {
+  return layer?.source === "dafs" ? { lat: 39, lng: -97, zoom: 4 } : { lat: 30, lng: 0, zoom: 2 };
 }
 
 function attributionFor(layer) {
@@ -137,6 +145,7 @@ async function renderLegend(layer) {
     const bar = $("legend-bar");
     const ticks = $("legend-ticks");
     ticks.replaceChildren();
+    ticks.classList.toggle("two-line", lg.stops.some((s) => s.label));
     if (lg.type === "bins") {
       // one swatch per bin, labelled with its lower edge
       bar.style.background = "none";
@@ -150,7 +159,7 @@ async function renderLegend(layer) {
       );
       lg.stops.forEach((s, i) => {
         const t = document.createElement("span");
-        t.textContent = `≥${formatValue(s.value)}`;
+        t.textContent = s.label ? `${s.label}\n≥${formatValue(s.value)}` : `≥${formatValue(s.value)}`;
         t.style.left = `${(((i + 0.5) / lg.stops.length) * 100).toFixed(1)}%`; // swatch centre
         ticks.append(t);
       });
@@ -180,34 +189,37 @@ async function renderLegend(layer) {
 
 // ---------- controls ----------
 
-function setupControls(layer) {
+function nearestIndex(list, value) {
+  return list.reduce((best, h, i) => (Math.abs(h - value) < Math.abs(list[best] - value) ? i : best), 0);
+}
+
+// Wire the controls once; the handlers read the current state.layer.
+function setupControls() {
+  const layerSel = $("layer");
+  layerSel.replaceChildren(
+    ...state.layers.map((l) => {
+      const o = document.createElement("option");
+      o.value = l.name;
+      o.textContent = l.title;
+      return o;
+    }),
+  );
+  layerSel.addEventListener("change", () => {
+    const next = state.layers.find((l) => l.name === layerSel.value);
+    if (next) applyLayer(next, { fhr: currentFhr(), level: state.level }).catch(console.error);
+  });
+
   const fhr = $("fhr");
-  fhr.max = String(layer.fhrs.length - 1);
-  fhr.disabled = layer.fhrs.length < 2;
   fhr.addEventListener("input", () => {
     state.fhrIndex = Number(fhr.value);
     selectionChanged();
   });
 
-  const levelRow = $("level-row");
-  if (layer.levels?.length) {
-    const sel = $("level");
-    sel.replaceChildren(
-      ...layer.levels.map((lv) => {
-        const o = document.createElement("option");
-        o.value = o.textContent = lv;
-        return o;
-      }),
-    );
-    sel.value = state.level;
-    sel.addEventListener("change", () => {
-      state.level = sel.value;
-      selectionChanged();
-    });
-    levelRow.hidden = false;
-  } else {
-    levelRow.hidden = true;
-  }
+  const sel = $("level");
+  sel.addEventListener("change", () => {
+    state.level = sel.value;
+    selectionChanged();
+  });
 
   const op = $("opacity");
   op.value = String(Math.round(state.opacity * 100));
@@ -233,46 +245,80 @@ function setupControls(layer) {
   });
 }
 
-// Resolve layer / level / fhr from /api/layers, /api/runs/latest and the URL parameters.
-async function initState() {
-  const params = new URLSearchParams(location.search);
-  const layers = await fetchJSON("/api/layers");
-  if (!layers.length) throw new Error("the server lists no layers");
-  const wanted = params.get("layer");
-  let layer = layers.find((l) => l.name === wanted);
-  if (wanted && !layer) showMessage(`Unknown layer "${wanted}"; showing ${layers[0].name}.`);
-  layer ??= layers[0];
+async function latestRun(source) {
+  if (!runs.has(source)) {
+    try {
+      runs.set(source, (await fetchJSON(`/api/runs/latest?source=${encodeURIComponent(source)}`)).run);
+    } catch (err) {
+      console.error(err);
+      runs.set(source, null);
+    }
+  }
+  return runs.get(source);
+}
+
+// Switch to a layer, keeping the forecast hour (nearest available) and level (if the layer has it).
+async function applyLayer(layer, want = {}) {
   state.layer = layer;
-  state.opacity = layer.alpha ?? DEFAULT_OPACITY;
+  $("layer").value = layer.name;
 
+  // level selector from layer.levels
+  const levelRow = $("level-row");
+  state.level = null;
   if (layer.levels?.length) {
-    const lv = (params.get("level") || "").toUpperCase();
+    const lv = (want.level || "").toUpperCase();
     state.level = layer.levels.includes(lv) ? lv : (layer.default_level ?? layer.levels[0]);
+    const sel = $("level");
+    sel.replaceChildren(
+      ...layer.levels.map((v) => {
+        const o = document.createElement("option");
+        o.value = o.textContent = v;
+        return o;
+      }),
+    );
+    sel.value = state.level;
+    levelRow.hidden = false;
+  } else {
+    levelRow.hidden = true;
   }
 
-  const wantFhr = params.has("fhr") ? Number(params.get("fhr")) : layer.fhrs[0];
-  let idx = layer.fhrs.indexOf(wantFhr);
-  if (idx < 0) {
-    // nearest available hour
-    idx = layer.fhrs.reduce((best, h, i) => (Math.abs(h - wantFhr) < Math.abs(layer.fhrs[best] - wantFhr) ? i : best), 0);
-    if (params.has("fhr")) showMessage(`f${pad3(wantFhr)} is not available for ${layer.name}; showing f${pad3(layer.fhrs[idx])}.`);
-  }
-  state.fhrIndex = idx;
+  // forecast-hour slider over layer.fhrs
+  const wantFhr = want.fhr ?? layer.fhrs[0];
+  state.fhrIndex = layer.fhrs.includes(wantFhr) ? layer.fhrs.indexOf(wantFhr) : nearestIndex(layer.fhrs, wantFhr);
+  const fhr = $("fhr");
+  fhr.max = String(layer.fhrs.length - 1);
+  fhr.disabled = layer.fhrs.length < 2;
 
   $("layer-title").textContent = `${layer.title} (${layer.units})`;
-  try {
-    const latest = await fetchJSON(`/api/runs/latest?source=${encodeURIComponent(layer.source)}`);
-    state.run = latest.run; // explicit run id: all tiles of a session come from one run
-    $("run-info").textContent = `${layer.source.toUpperCase()} run ${formatRun(latest.run)}`;
-  } catch (err) {
-    console.error(err);
-    state.run = "latest";
-    $("run-info").textContent = "run info unavailable";
-  }
-  setupControls(layer);
+  const run = await latestRun(layer.source);
+  state.run = run ?? "latest"; // explicit run id: all tiles of a session come from one run
+  $("run-info").textContent = run ? `${layer.source.toUpperCase()} run ${formatRun(run)}` : "run info unavailable";
+
   updateLabels();
   syncUrl();
   renderLegend(layer);
+  overlay?.setAttribution(attributionFor(layer));
+  overlay?.refresh();
+}
+
+// Resolve layer / level / fhr from /api/layers, /api/runs/latest and the URL parameters.
+async function initState() {
+  const params = new URLSearchParams(location.search);
+  state.layers = await fetchJSON("/api/layers");
+  if (!state.layers.length) throw new Error("the server lists no layers");
+  const wanted = params.get("layer");
+  let layer = state.layers.find((l) => l.name === wanted);
+  if (wanted && !layer) showMessage(`Unknown layer "${wanted}"; showing ${state.layers[0].name}.`);
+  layer ??= state.layers[0];
+  state.opacity = layer.alpha ?? DEFAULT_OPACITY;
+  setupControls();
+
+  const wantFhr = params.has("fhr") ? Number(params.get("fhr")) : undefined;
+  if (wantFhr !== undefined && !layer.fhrs.includes(wantFhr)) {
+    const near = layer.fhrs[nearestIndex(layer.fhrs, wantFhr)];
+    showMessage(`f${pad3(wantFhr)} is not available for ${layer.name}; showing f${pad3(near)}.`);
+  }
+  await applyLayer(layer, { fhr: wantFhr, level: params.get("level") });
 }
 
 // ---------- map providers ----------
@@ -302,7 +348,8 @@ function loadLeaflet() {
 async function startLeaflet() {
   const L = await loadLeaflet();
   // keyboard: false -> the arrow keys step the forecast hour instead of panning the map.
-  const map = L.map("map", { center: [30, 0], zoom: 2, worldCopyJump: true, keyboard: false });
+  const view = initialView(state.layer);
+  const map = L.map("map", { center: [view.lat, view.lng], zoom: view.zoom, worldCopyJump: true, keyboard: false });
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 12,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
@@ -315,11 +362,19 @@ async function startLeaflet() {
     maxNativeZoom: MAX_ZOOM, // the server renders up to z7; Leaflet upscales beyond that
     maxZoom: 12,
     opacity: state.opacity,
-    attribution: attributionFor(state.layer),
   }).addTo(map);
+  // The weather attribution follows the selected layer's source (GFS or DAFS).
+  let attribution = attributionFor(state.layer);
+  map.attributionControl.addAttribution(attribution);
   overlay = {
     refresh: () => layer.setUrl(url()),
     setOpacity: (o) => layer.setOpacity(o),
+    setAttribution: (html) => {
+      if (html === attribution) return;
+      map.attributionControl.removeAttribution(attribution);
+      map.attributionControl.addAttribution(html);
+      attribution = html;
+    },
   };
 }
 
@@ -328,9 +383,10 @@ async function startLeaflet() {
 async function startGoogle() {
   installMapsLoader({ key: config.MAPS_API_KEY, v: "weekly" });
   const { Map, ImageMapType } = await google.maps.importLibrary("maps");
+  const view = initialView(state.layer);
   const mapOptions = {
-    center: { lat: 30, lng: 0 },
-    zoom: 2,
+    center: { lat: view.lat, lng: view.lng },
+    zoom: view.zoom,
     mapTypeId: "terrain",
     streetViewControl: false,
     keyboardShortcuts: false, // the arrow keys step the forecast hour
@@ -368,6 +424,9 @@ async function startGoogle() {
       map.overlayMapTypes.setAt(0, current);
     },
     setOpacity: (o) => current.setOpacity(o),
+    setAttribution: (html) => {
+      attribution.innerHTML = html;
+    },
   };
 
   const zoomNotice = () =>

@@ -185,3 +185,102 @@ def test_missing_run_is_404_other_upstream_errors_502(client, monkeypatch, exc, 
     r = client.get("/tiles/t2m/2030010100/0/0/0/0.png")
     assert r.status_code == status
     assert str(exc) in r.json()["detail"]
+
+
+def test_dafs_layers_metadata(client):
+    layers = {layer["name"]: layer for layer in client.get("/api/layers").json()}
+    gtg, prob, sev = layers["gtg_edr"], layers["ifi_prob"], layers["ifi_sev"]
+    assert gtg["source"] == prob["source"] == sev["source"] == "dafs"
+    assert gtg["product"] == "gtg" and prob["product"] == sev["product"] == "ifi"
+    assert gtg["fhrs"] == list(range(0, 19))
+    assert prob["fhrs"] == sev["fhrs"] == list(range(1, 19))
+    assert gtg["levels"][0] == "FL010" and gtg["levels"][-1] == "FL450" and len(gtg["levels"]) == 45
+    assert prob["levels"][-1] == "FL300" and len(prob["levels"]) == 30
+    assert gtg["default_level"] == "FL340" and prob["default_level"] == "FL100"
+    assert gtg["legend"]["bins"] == [0.15, 0.20, 0.44, 0.79]
+    assert gtg["attribution"] == "NOAA/NWS DAFS (GTG v4, IFI v2)"
+
+
+def test_dafs_legends(client):
+    gtg = client.get("/api/layers/gtg_edr/legend").json()
+    assert gtg["type"] == "bins"
+    assert [s["label"] for s in gtg["stops"]] == ["light", "moderate", "severe", "extreme"]
+    sev = client.get("/api/layers/ifi_sev/legend").json()
+    assert [s["value"] for s in sev["stops"]] == [1.0, 2.0, 3.0, 4.0]
+    prob = client.get("/api/layers/ifi_prob/legend").json()
+    assert prob["type"] == "continuous" and prob["transparent_below"] == 5.0
+
+
+def test_runs_latest_dafs(client):
+    body = client.get("/api/runs/latest?source=dafs").json()
+    assert body["source"] == "dafs" and body["run"] == "2026120918"
+    assert body["fhrs"] == list(range(0, 19))
+
+
+@pytest.mark.parametrize(
+    ("url", "status"),
+    [
+        ("/tiles/ifi_prob/latest/0/4/3/5.png?level=FL100", 404),  # IFI has no f000
+        ("/tiles/ifi_prob/latest/1/4/3/5.png?level=FL100", 200),
+        ("/tiles/ifi_sev/latest/18/4/3/5.png?level=FL300", 200),
+        ("/tiles/ifi_prob/latest/1/4/3/5.png?level=FL340", 404),  # IFI tops out at FL300
+        ("/tiles/gtg_edr/latest/0/4/3/5.png?level=FL340", 200),
+        ("/tiles/gtg_edr/latest/19/4/3/5.png?level=FL340", 404),
+        ("/tiles/gtg_edr/latest/1/4/3/5.png?level=FL455", 404),
+        ("/tiles/gtg_edr/2026120917/1/4/3/5.png", 200),  # DAFS runs are hourly; default level
+    ],
+)
+def test_dafs_tile_rules(client, url, status):
+    assert client.get(url).status_code == status
+
+
+def test_dafs_tile_inside_and_outside_domain(client, monkeypatch, tmp_path):
+    from tests.conftest import make_lcc_field
+
+    def fake_load(layer, run, fhr, level=None):
+        client.calls.append((run, fhr, layer.name, level))
+        return make_lcc_field(step=10, value="0.5")
+
+    monkeypatch.setattr(app_module, "load_field", fake_load)
+    r_in = client.get("/tiles/gtg_edr/latest/1/4/3/5.png?level=FL340")
+    r_out = client.get("/tiles/gtg_edr/latest/1/4/8/8.png?level=FL340")
+    assert r_in.status_code == r_out.status_code == 200
+    assert Image.open(io.BytesIO(r_in.content)).getextrema()[3] == (0, 255)
+    assert Image.open(io.BytesIO(r_out.content)).getextrema()[3] == (0, 0)
+    # one field load for both tiles; the empty tile is cached on disk too
+    assert client.calls == [("2026120918", 1, "gtg_edr", "FL340")]
+    assert (tmp_path / "tiles" / "gtg_edr" / "2026120918" / "1" / "FL340" / "4" / "8" / "8.png").exists()
+
+
+def test_dafs_load_field_routing(client, monkeypatch, tmp_path):
+    from tests.conftest import make_lcc_field
+
+    seen = []
+
+    def fake_fetch(run, product, fhr, var, fl, data_dir=None, client=None):
+        seen.append((run.strftime("%Y%m%d%H"), product, fhr, var, fl))
+        return tmp_path / "f.grib2"
+
+    monkeypatch.setattr(app_module, "load_field", REAL_LOAD_FIELD)
+    monkeypatch.setattr(app_module.dafs, "fetch_field", fake_fetch)
+    monkeypatch.setattr(app_module.dafs, "open_field", lambda p: make_lcc_field(step=10, value="0.3"))
+    assert client.get("/tiles/ifi_sev/2026120917/2/4/3/5.png?level=FL120").status_code == 200
+    assert seen == [("2026120917", "ifi", 2, "ICESEV", "FL120")]
+
+    def gone(*args, **kwargs):
+        raise app_module.gfs.RunNotFound("DAFS ifi run 2026010100 f001 not found on NOMADS")
+
+    monkeypatch.setattr(app_module.dafs, "fetch_field", gone)
+    assert client.get("/tiles/ifi_prob/2026010100/1/4/3/5.png").status_code == 404
+
+
+def test_field_cache_is_bounded_by_bytes(client, monkeypatch):
+    from tests.conftest import make_lcc_field
+
+    field_bytes = make_lcc_field(step=10, value="0.3").nbytes
+    monkeypatch.setattr(app_module, "FIELD_CACHE_BYTES", int(field_bytes * 2.5))
+    monkeypatch.setattr(app_module, "load_field", lambda *a, **k: make_lcc_field(step=10, value="0.3"))
+    for fhr in range(1, 6):
+        assert client.get(f"/tiles/gtg_edr/latest/{fhr}/4/3/5.png").status_code == 200
+    assert len(app_module._fields) == 2
+    assert [k[3] for k in app_module._fields] == [4, 5]  # least recently used evicted first

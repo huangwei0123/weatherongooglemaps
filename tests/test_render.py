@@ -108,3 +108,39 @@ def test_regional_grid_outside_is_nan():
     got = sample(da, np.array([-100.0, 0.0]), np.array([40.0, 40.0]))
     assert got[0] == pytest.approx(1.0)
     assert np.isnan(got[1])
+
+
+def test_colorize_gtg_bins():
+    from wogm.render import colorize
+
+    lyr = LAYERS["gtg_edr"]
+    vals = np.array([[np.nan, 0.1, 0.149, 0.15, 0.19], [0.20, 0.43, 0.44, 0.78, 0.9]])
+    rgba = colorize(vals, lyr)
+    assert list(rgba[0, :, 3]) == [0, 0, 0, 255, 255]
+    assert list(rgba[1, :, 3]) == [255] * 5
+    hexes = ["#" + bytes(rgba[r, k, :3].astype(np.uint8)).hex() for r, k in [(0, 3), (1, 0), (1, 2), (1, 4)]]
+    assert hexes == list(lyr.colors)
+
+
+def test_colorize_ifi_prob_threshold_and_sev_codes():
+    from wogm.render import colorize
+
+    prob = LAYERS["ifi_prob"]
+    rgba = colorize(prob.transform(np.array([0.0, 0.049, 0.05, 0.8, np.nan])), prob)
+    assert list(rgba[:, 3]) == [0, 0, 255, 255, 0]
+
+    sev = LAYERS["ifi_sev"]
+    rgba = colorize(np.array([0.0, 1.0, 2.0, 3.0, 4.0, 15.0, np.nan]), sev)
+    assert list(rgba[:, 3]) == [0, 255, 255, 255, 255, 0, 0]
+    assert len({tuple(c) for c in rgba[1:5, :3]}) == 4  # four distinct categories
+
+
+def test_render_projected_tile_inside_and_outside():
+    from tests.conftest import make_lcc_field
+
+    da = make_lcc_field(step=10, value="0.5")  # EDR 0.5 = severe everywhere in CONUS
+    lyr = LAYERS["gtg_edr"]
+    inside = np.asarray(Image.open(io.BytesIO(render_tile(da, lyr, 4, 3, 5))))
+    assert inside[..., 3].max() == 255 and inside[..., 3].min() == 0  # partly inside the grid
+    outside = np.asarray(Image.open(io.BytesIO(render_tile(da, lyr, 4, 8, 8))))
+    assert outside[..., 3].max() == 0
