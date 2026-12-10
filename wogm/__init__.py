@@ -1,3 +1,3 @@
-"""wogm: Weather on Google Maps — GFS tiles served locally."""
+"""wogm: self-hosted aviation-weather map tiles from public NOAA data."""
 
 __version__ = "0.1.0"

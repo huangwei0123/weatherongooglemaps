@@ -28,12 +28,19 @@ FHRS = [0]  # M1: analysis only; the slider (M3) extends this
 LATEST_TTL_S = 600.0
 
 CONFIG_STUB = (
-    'window.WOGM_CONFIG = { MAPS_API_KEY: "", MAP_ID: "" };\n'
+    'window.WOGM_CONFIG = { MAP_PROVIDER: "", MAPS_API_KEY: "", MAP_ID: "" };\n'
     'console.warn("wogm: web/config.local.js not found; using the free Leaflet/OpenStreetMap '
     'basemap. Copy web/config.example.js to web/config.local.js to use Google Maps.");\n'
 )
 
-app = FastAPI(title="wogm", version="0.1.0", description="GFS weather tiles for Google Maps")
+app = FastAPI(
+    title="wogm",
+    version="0.1.0",
+    description=(
+        "Self-hosted aviation-weather map tiles from public NOAA data "
+        "(XYZ PNG tiles; Leaflet/OSM by default, Google Maps optional)"
+    ),
+)
 
 _lock = threading.Lock()
 _latest: tuple[float, str] | None = None

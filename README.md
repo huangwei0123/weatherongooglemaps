@@ -5,11 +5,10 @@ A small Python 3.12 service downloads one GFS 0.25° field at a time from NOAA's
 public archive, turns it into standard XYZ PNG tiles, and serves them with a
 browser front-end. The default map is the free Leaflet + OpenStreetMap
 basemap. Google Maps is an option. This repository re-activates a 2015
-aviation-weather tile system (NCL + G-WAN). The legacy code is still in the
-tree and is described in [docs/LEGACY.md](docs/LEGACY.md).
+aviation-weather tile system (NCL + G-WAN). The legacy code is archived under
+[`legacy/`](legacy/README.md) and described in [docs/LEGACY.md](docs/LEGACY.md).
 
 ![Screenshot: GFS 2 m temperature over an OpenStreetMap basemap](docs/img/screenshot.png)
-<!-- Placeholder: docs/img/screenshot.png has not been added yet. -->
 
 ## Features
 
@@ -22,7 +21,7 @@ tree and is described in [docs/LEGACY.md](docs/LEGACY.md).
 | Google Maps basemap (`MAP_PROVIDER: "google"` + your own key) | Implemented, **not verified in a browser** |
 | CLI to pre-fetch a GRIB2 field (`python -m wogm.gfs fetch`) | Working |
 | Offline test suite (33 tests) | Working |
-| Archive legacy code into `legacy/` (M2) | Planned, not started |
+| Archive legacy code into `legacy/` (M2) | Done |
 | Forecast-hour time slider f000–f048, legend (M3) | Planned |
 | Flight-level wind speed and temperature (M4) | Planned |
 | Live PIREPs from aviationweather.gov (M5) | Planned |
@@ -101,8 +100,7 @@ Google mode has not been tested in a browser yet (see `harness/WORKLOG.md`).
 | `data/` | Git-ignored cache for GRIB2 fields and rendered tiles (created at runtime) |
 | `harness/` | Re-activation plan, work log, evaluation (agent hand-off files) |
 | `docs/` | Architecture, data sources, legacy notes, development guide |
-| `legacy/` | Archived code. Only `legacy/app.py` so far; the rest moves in M2 |
-| `gfs/`, `tod/`, `sigwx/`, `sigwx.ngwx/`, `uvmap/`, `weather-map-tool/`, root `*.html`, `src/`, `jsf/`, `test/`, `tst/`, `tmp/` | 2015 legacy code, **not yet archived** and not runnable (see [docs/LEGACY.md](docs/LEGACY.md)) |
+| `legacy/` | Archived 2015 code, not runnable: `gfs/`, `tod/`, `sigwx/`, `sigwx.ngwx/`, `uvmap/`, `weather-map-tool/`, old root pages, `src/`, `jsf/`, `test/`, `tst/`, `tmp/`, `app.py` (see [legacy/README.md](legacy/README.md) and [docs/LEGACY.md](docs/LEGACY.md)) |
 
 More docs: [ARCHITECTURE](docs/ARCHITECTURE.md) · [DATA_SOURCES](docs/DATA_SOURCES.md) ·
 [LEGACY](docs/LEGACY.md) · [DEVELOPMENT](docs/DEVELOPMENT.md) · [CHANGELOG](CHANGELOG.md)
@@ -111,8 +109,7 @@ More docs: [ARCHITECTURE](docs/ARCHITECTURE.md) · [DATA_SOURCES](docs/DATA_SOUR
 
 All code in this repository, including the 2015 legacy code, is the
 repository owner's own work (confirmed 2026-12-09) and may be ported and
-reused. No `LICENSE` file has been added yet, so default copyright applies
-until one is chosen. Third-party data and libraries have their own terms; see
+reused. The repository is licensed under the [MIT License](LICENSE). Third-party data and libraries have their own terms; see
 [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md). The vendored libraries under the
-legacy front-end directories (jQuery, Knockout, Bootstrap, paper.js and others)
+legacy front-end directories under `legacy/` (jQuery, Knockout, Bootstrap, paper.js and others)
 keep their original licenses.

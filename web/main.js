@@ -1,4 +1,4 @@
-// Weather on Google Maps — M1 front-end: one GFS tile overlay on a Google Map.
+// wogm front-end: one GFS tile overlay on a Leaflet/OSM map (default) or Google Maps (optional).
 
 const LAYER = "t2m";
 const RUN = "latest";

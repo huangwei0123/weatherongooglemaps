@@ -1,7 +1,7 @@
 # Worklog
 
 ## M1 — GFS 2 m temperature tiles over Google Maps, served locally — 2026-12-09 — DONE (browser visual check UNVERIFIED)
-Branch: reactivate/M1 (from main; not committed)
+Branch: reactivate/M1 (from main; not committed) [update 2026-12-10: committed by the user in `ce4c8e1`]
 Changed files:
 - `pyproject.toml`: project `wogm`, Python `>=3.12,<3.13`, exact `==` pins (cfgrib 0.9.15.1, eccodes 2.50.1, fastapi 0.166.0, httpx 0.29.0, matplotlib 3.11.2, numpy 2.5.5, pillow 13.0.0, uvicorn 0.56.0, xarray 2026.12.0; dev: pytest 9.2.0), hatchling build, pytest testpaths
 - `uv.lock`: lockfile (42 packages)
@@ -56,14 +56,14 @@ Deviations from plan:
 - No Playwright screenshot. The stitched tile mosaic was used instead, to avoid downloading a browser and because without a key the map would not render anyway.
 
 Open issues / follow-ups:
-- USER: rotate or restrict the Google API key. It is still in git history (commit 3d93b3b and earlier `googlemap.key` blobs). This milestone only untracks the file.
-- USER: a browser visual check with a real key in `web/config.local.js` is still needed.
+- USER: rotate or restrict the Google API key. It is still in git history (commit 3d93b3b and earlier `googlemap.key` blobs). This milestone only untracks the file. [update 2026-12-10: RESOLVED, the user deleted the key on 2026-12-09; no rotation or history rewrite pending]
+- USER: a browser visual check with a real key in `web/config.local.js` is still needed. [update 2026-12-10: Leaflet mode verified in M1a; Google mode stays UNVERIFIED, the user supplies no key]
 - `.gitignore` already ignored `sigwx/weatherongooglemap-edf0ada8eb8a.json`, which by its name looks like a Google service-account credential file. It is untouched and untracked, but the user may want to confirm it is not in history either.
 - Starlette deprecation warning: `starlette.testclient` wants `httpx2` instead of `httpx`. This is harmless for now; revisit when pins are bumped.
 - `latest` tiles are cached on disk per resolved run id. Old runs are not pruned yet (M8).
 
 ## M1a — Free map mode (Leaflet + OpenStreetMap) — 2026-12-09 — DONE
-Branch: reactivate/M1 (not committed). Done by the orchestrator at the user's request ("try out free first").
+Branch: reactivate/M1 (not committed) [update 2026-12-10: committed in `ce4c8e1`]. Done by the orchestrator at the user's request ("try out free first").
 Changed files:
 - `web/main.js`: `MAP_PROVIDER` config ("google" | "leaflet"); default is Google if `MAPS_API_KEY` is set, otherwise Leaflet 1.9.4 (unpkg, SRI-pinned) with the OSM standard basemap; GFS overlay `maxNativeZoom` 7 (upscaled beyond), opacity from the layer alpha, NOAA GFS + OSM attribution
 - `web/config.example.js`: adds `MAP_PROVIDER`
@@ -75,3 +75,43 @@ Verification:
 - Headless Chrome screenshot of http://127.0.0.1:8000/ with no config.local.js: OSM basemap + t2m overlay aligned with coastlines, panel shows "Temperature 2 m (°C) GFS 0.25° run 2026-12-09 18Z f000". The **visual browser check is now VERIFIED for Leaflet mode**; Google mode is still UNVERIFIED.
 Open issues:
 - OSM's standard tile server is fine for personal/dev use but its usage policy forbids heavy production use; pick a hosted basemap (e.g. MapTiler/Stadia free tier) or self-hosted tiles before deploying publicly.
+
+## M2 — Archive legacy code, repo hygiene, MIT licence, provider-neutral wording — 2026-12-10 — DONE
+Branch: reactivate/M2 (stacked on reactivate/M1 @ e07fcfc; not committed. Moves and junk deletions are staged by `git mv`/`git rm`; all other edits are unstaged)
+Changed files:
+- `legacy/**`: 23 paths moved with `git mv` (gfs/, tod/, sigwx/, sigwx.ngwx/, uvmap/, weather-map-tool/, weather-map-tool.zip, jsf/, src/, test/, tst/, tmp/, index.html, main.html, cntr.html, helpers.js, t.html, tbl.html, loging.html, genimg.ncl, cutNslice.sh, info, gwan.info) = 307 files, all R100
+- deleted (`git rm`): 8 `._*` AppleDouble files + `sigwx/sigwx.html.orig`
+- `legacy/README.md` (new): legacy path -> replacement map; git-fat placeholders, inert `.gitfat`, macOS-only `gtg.so`
+- `LICENSE` (new): MIT, `Copyright (c) 2015-2026 Huang Wei`
+- `pyproject.toml`: provider-neutral `description`; `license = "MIT"`, `license-files = ["LICENSE"]` (pins unchanged; uv.lock unchanged)
+- `.gitignore`: `**/weatherongooglemap-*.json` (was `sigwx/...`), `._*`, `.DS_Store`
+- `wogm/app.py`: FastAPI description provider-neutral; `/config.js` stub now has `MAP_PROVIDER: ""`
+- `wogm/__init__.py`, `web/main.js` (line 1 comment), `web/index.html` (`<title>wogm: weather tiles</title>`): provider-neutral wording
+- `docs/img/screenshot.png` (new): 1400x900 headless-Chrome Leaflet screenshot (copied from the evaluator's verified `eval_leaflet.png`; shows OSM attribution)
+- `README.md`: removed "Placeholder" comment; legacy rows point to `legacy/`; M2 feature row Done; licence paragraph -> MIT
+- `docs/LEGACY.md`: note that the table paths are relative to `legacy/`; status rows/paragraph updated to "archived"
+- `harness/WORKLOG.md`: this entry + bracketed "[update 2026-12-10]" notes on stale M1/M1a lines (old text kept)
+How to run: `uv sync && uv run uvicorn wogm.app:app --port 8000`, open http://127.0.0.1:8000/
+Verification (Git Bash unless noted; server on port 8000 started for the check and stopped afterwards):
+- Root contents: `git ls-files --cached --others --exclude-standard | cut -d/ -f1 | sort -u` -> `.claude .gitignore .python-version CHANGELOG.md CLAUDE.md LICENSE README.md docs harness legacy pyproject.toml tests uv.lock web wogm` -> PASS (exact match)
+- `git status --porcelain -- gfs/gtg.f90 legacy/gfs/gtg.f90` -> `R  gfs/gtg.f90 -> legacy/gfs/gtg.f90` -> PASS
+- `git diff --cached -M --name-status | cut -c1-4 | sort | uniq -c` -> `307 R100`, 9 `D` (the junk) -> PASS. `git diff --cached -M --numstat | awk '$1!=0||$2!=0'` lists only the 9 deletions and binary renames (`-	-`, e.g. gtg.so, *.png, weather-map-tool.zip, all R100). Note: the plan's literal `git diff --cached -M --stat -- legacy` shows the files as additions, because the `-- legacy` pathspec hides the source paths from rename detection; without the pathspec every legacy file is a `=>` rename with 0 changes. `legacy/README.md` is untracked (not staged).
+- `git log --follow -- legacy/gfs/gtg.f90` showing 3d93b3b -> deferred to commit
+- `git ls-files | grep -E '(^|/)\._|\.orig$'` -> (no output, exit 1) -> PASS
+- `git grep -n -i "google maps front-end\|for google maps\|weather on google maps" -- pyproject.toml wogm web` -> (no output, exit 1) -> PASS
+- `head -1 LICENSE` -> `MIT License`; `uv run python -c "import tomllib;...['license']"` -> `MIT` -> PASS
+- `uv run python -c "from PIL import Image; print(Image.open('docs/img/screenshot.png').size)"` -> `(1400, 900)`; `git grep -n "Placeholder" -- README.md` -> no output -> PASS. Visual check: OSM basemap, t2m overlay, "Leaflet | © OpenStreetMap contributors, Weather: NOAA GFS" attribution.
+- `curl.exe -s http://127.0.0.1:8000/config.js` (no config.local.js) -> `window.WOGM_CONFIG = { MAP_PROVIDER: "", MAPS_API_KEY: "", MAP_ID: "" };` + console.warn line -> PASS. `/openapi.json` description is the new provider-neutral text.
+- Post-move page check: fresh headless Chrome screenshot of http://127.0.0.1:8000/ (scratchpad only) renders the t2m overlay, run 2026-12-10 12Z f000 -> page still works
+- `uv sync` -> exit 0; `uv sync --locked` -> exit 0; `uv run pytest -q` -> `33 passed, 1 warning` -> PASS
+Deviations from plan:
+- Screenshot copied from the evaluator's verified 2026-12-09 18Z image instead of re-shot (a re-shot from the M2 tree was also made and looked equivalent; kept in scratchpad only).
+- `CLAUDE.md` not touched by the generator: the orchestrator already applied the Decision 1 edits.
+- `harness/PLAN.md` not edited (orchestrator instruction); M2 status and stale text are reported to the orchestrator instead.
+- Stale M1 WORKLOG lines got bracketed update notes, the original text kept (caller allowed correcting them; plan says not to rewrite).
+Open issues / follow-ups:
+- Resolved: the M1 "USER: rotate the key" item (key deleted by the user 2026-12-09). M1/M1a are committed in `ce4c8e1` (docs/evaluation in `e07fcfc`).
+- Windows: the first `uv run`/`uv sync` after editing the package failed once with `failed to remove directory .venv\Lib\site-packages\wogm-0.1.0.dist-info: Access is denied (os error 5)` (no python process was running; likely a transient file lock by AV/indexer). Re-running `uv sync` fixed it.
+- `legacy/sigwx.ngwx/.gitattributes` still declares `filter=fat` for *.png/*.so/*.jar etc. Git ignores the undefined filter; left as-is (inert, per plan).
+- Starlette `httpx2` deprecation warning remains (M2b).
+- Documenter: CHANGELOG/ARCHITECTURE/DEVELOPMENT not refreshed beyond broken legacy paths; README still lists "SIGMET / G-AIRMET polygons (M6)" and M7 old wording (round-2 plan merged M6 into M5 and re-scoped M7).

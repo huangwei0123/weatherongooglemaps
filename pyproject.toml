@@ -1,7 +1,9 @@
 [project]
 name = "wogm"
 version = "0.1.0"
-description = "Weather on Google Maps: GFS tiles served by FastAPI over a Google Maps front-end"
+description = "Self-hosted aviation-weather map tiles from public NOAA data (FastAPI; Leaflet/OSM by default, Google Maps optional)"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "cfgrib==0.9.15.1",

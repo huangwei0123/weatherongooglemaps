@@ -144,3 +144,8 @@ Machine: Windows 11, uv 0.13.13, Git Bash. An existing server on port 8000 (PID 
 - Several "?" cells: Windy radar/SIGWX/PIREP and wind-aloft layers, SkyVector PIREPs/winds aloft, Garmin turbulence/icing graphics, MSN radar. Turbli and Ventusky pages returned 403 to the fetcher, so their rows rely on search snippets of their own pages and app-store listings.
 - The DAFS 3 km grid projection and the GRIB2 variable names (only the directory listing was checked, not file contents). Whether WAFS 0.25° hazard grids are anonymously downloadable anywhere (NOMADS `com/` has no `wafs/` directory; the AWS GFS bucket showed no WAFS objects under the prefixes probed).
 - Whether any closed-source or unindexed project already serves GTG-style tiles from GFS (GitHub search only).
+
+## User decisions on this evaluation (2026-12-10)
+- License: **MIT**.
+- Add the NOAA DAFS GTG v4 turbulence and IFI icing layers (**M4a**) **before** the FL winds/temperature layer (M4).
+- Docs and this evaluation were committed on `reactivate/M1` as `e07fcfc`.

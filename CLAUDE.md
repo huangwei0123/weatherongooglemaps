@@ -1,34 +1,43 @@
 # weatherongooglemaps — project context
 
-Legacy (~2015) aviation-weather tile system: gridded model data (NOAA GFS) is
-rendered into map tiles with NCL and overlaid on Google Maps in the browser.
-This repo is being **re-activated** using the agent harness described below.
+A 2015 aviation-weather tile system (GFS → NCL tiles → Google Maps), now being
+**re-activated** as open, self-hosted **aviation-hazard map tiles from public
+NOAA data** (Python + FastAPI, Leaflet by default, Google Maps optional).
+Audience: developers, self-hosters, aviation-weather hobbyists/researchers.
+Not for operational use. License: **MIT**.
 
-## What's in the repo (as checked out)
+## Repo layout
 
-| Path | What it is | State in 2026 |
-|---|---|---|
-| `gfs/` | GFS download (`get_gfs_data.py/.sh`), GTG turbulence (`gtg.f90`, `gtg.so`), PIREP decoding/verification, tile plotting (`plot_a_tile.ncl`, `tile_scalar.ncl`, `tile_vector.ncl`) | Python 2, NCL (in maintenance mode since 2019), old NOMADS FTP URL |
-| `tod/`, `sigwx.ngwx/tod/` | "Tile on Demand": NCL tile renderer + C shared-memory/semaphore server (`tod/shmNsem/`) behind G-WAN | G-WAN is effectively dead; prebuilt `.so` binaries |
-| `sigwx/`, `sigwx.ngwx/` | Significant-weather (SIGWX) layers: jets, fronts, icing, turbulence, thunder; deploy scripts | Depends on internal `*.universalweather.*` / `wdtinc.com` hosts (unreachable/proprietary) |
-| `uvmap/`, `weather-map-tool/` | Main front-ends: Google Maps + jQuery 1.11 + Knockout 3.2 + Bootstrap 3, time slider, layer menus | Map key placeholders; `config.js` points to internal hosts |
-| `main.html`, `index.html`, `cntr.html`, `src/overlay.js` | Early prototype: frameset + custom `getTileUrl` overlay | Uses removed `signed_in=true` / `v=3.exp` |
-| `app.py` | Flask stub | Broken (dangling `@app.route("/index")`) |
-| `test/`, `tst/`, `tmp/` | Experiments (Brython, paper.js, map projection tests) | Scratch — candidates for archiving |
-| `._*` files | macOS AppleDouble metadata | Junk, safe to delete |
+| Path | What it is |
+|---|---|
+| `wogm/` | New Python 3.12 package: GFS fetch (`gfs.py`), layer registry (`layers.py`), XYZ tile renderer (`render.py`), FastAPI app (`app.py`) |
+| `web/` | Front-end: `index.html`, `main.js` (Leaflet + OSM by default; Google Maps when `MAPS_API_KEY` / `MAP_PROVIDER` set), `config.example.js` |
+| `tests/` | pytest suite (offline; network calls monkeypatched) |
+| `docs/`, `README.md`, `CHANGELOG.md` | Documentation (maintained by the documenter agent) |
+| `harness/` | Agent hand-off files: `PLAN.md`, `WORKLOG.md`, `EVALUATION.md` |
+| `legacy/` | Archived 2015 code (`app.py` now; all legacy dirs after M2): GTG turbulence (`gtg.f90`), PIREP verification, SIGWX, tile-on-demand (NCL + G-WAN + C shared memory), old front-ends (`uvmap/`, `weather-map-tool/`). Python 2 / NCL — reference only, not run |
+| `data/` | Git-ignored download and tile cache |
+
+Until M2 is done, legacy directories (`gfs/`, `tod/`, `sigwx/`, `sigwx.ngwx/`,
+`uvmap/`, `weather-map-tool/`, `test/`, `tst/`, `tmp/`, root `*.html`) are
+still at the repo root.
 
 ## Ground rules for every agent
 
-- **Never commit secrets.** `googlemap.key` holds a Google API key; keys go in
-  an untracked `.env` / `config.local.js` and must be referenced, not inlined.
+- **Never commit secrets.** API keys go only in the git-ignored
+  `web/config.local.js` (no `.env` is used yet). The old Google key was
+  deleted by the user (2026-12-09); no rotation is pending.
 - **Ownership:** the user confirmed (2026-12-09) that all code in this repo is
   their own and may be ported and reused. The `universalweather` / `wdtinc`
   endpoints are still unreachable, so re-implement those layers from public data sources.
+- **Map provider:** free Leaflet + OpenStreetMap is the default; Google Maps is
+  optional and must keep working. Keep wording provider-neutral.
 - Preserve history: move legacy code to `legacy/` with `git mv` rather than deleting it.
-- Public data sources to prefer: NOAA GFS via NOMADS (`https://nomads.ncep.noaa.gov`)
-  or AWS Open Data (`s3://noaa-gfs-bdp-pds`), PIREPs/SIGMETs via
+- Public data sources: NOAA GFS via AWS Open Data (`noaa-gfs-bdp-pds`) with
+  NOMADS fallback; NOAA DAFS GTG/IFI via NOMADS; PIREPs/SIGMETs via
   `https://aviationweather.gov/api/data/`.
-- Work on a branch, never directly on `main`; commit only when the user asks.
+- Branches: one per milestone, `reactivate/M<n>`, stacked on the previous
+  milestone's branch. Never commit, merge, or push unless the user asks.
 
 ## Harness
 

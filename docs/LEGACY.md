@@ -6,6 +6,9 @@ An aviation-weather tile system built around 2015. It took gridded NOAA GFS
 data, computed turbulence and other diagnostics, drew them with NCL into
 Google-Maps-compatible tiles, and showed them in jQuery/Knockout web front-ends.
 
+Since M2 all of it lives under [`legacy/`](../legacy/README.md); the paths in
+the table below are relative to `legacy/`.
+
 | Part | Where | How it worked |
 |---|---|---|
 | GFS ingest | `gfs/get_gfs_data.py` / `.sh`, `gen_nc.sh`, `convert2netcdf.ncl`, `gen_netcdf_file.ncl` | Python 2 + wget fetched GRIB2 from the old NCEP FTP host and converted it to NetCDF with NCL. Paths were hard-coded to the author's machines. |
@@ -39,17 +42,17 @@ Google-Maps-compatible tiles, and showed them in jQuery/Knockout web front-ends.
 | GTG turbulence | Not started | numpy port planned (M7). `gtg.f90` stays as the reference. Numerical equivalence cannot be checked here (no gfortran; `gtg.so` is macOS-only). |
 | PIREPs | Not started | AWC Data API planned (M5). Verification statistics are out of scope for now. |
 | SIGWX | Not started | Public AWC SIGMET / G-AIRMET polygons planned (M6). A public WAFS SIGWX source is not verified. |
-| Everything else | **Not yet archived** | M2 will `git mv` it into `legacy/` (history kept) and delete `._*` and `*.orig` junk. |
+| Everything else | **Archived** | `git mv` into `legacy/` in M2 (history kept); `._*` and `*.orig` junk deleted. |
 
-So apart from `legacy/app.py`, all legacy code still sits at its **original
-paths** at the repo root. None of it runs, and none of it is imported by `wogm`.
+All legacy code now sits under `legacy/` with its original relative paths
+(for example `legacy/gfs/gtg.f90`). None of it runs, and none of it is imported by `wogm`.
 
 ## Why archive instead of delete
 
 - History is kept with `git mv`, so `git log --follow` still works.
 - The user owns all of the code (confirmed 2026-12-09), so the GTG Fortran,
   the PIREP verification logic and the SIGWX styling can be ported later.
-- `src/overlay.js` (the `ImageMapType` overlay) and the `uvmap` slider and
+- `legacy/src/overlay.js` (the `ImageMapType` overlay) and the `uvmap` slider and
   menu UX are the ancestors of the new front-end.
 
 ## Secrets note
