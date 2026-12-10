@@ -115,3 +115,32 @@ Open issues / follow-ups:
 - `legacy/sigwx.ngwx/.gitattributes` still declares `filter=fat` for *.png/*.so/*.jar etc. Git ignores the undefined filter; left as-is (inert, per plan).
 - Starlette `httpx2` deprecation warning remains (M2b).
 - Documenter: CHANGELOG/ARCHITECTURE/DEVELOPMENT not refreshed beyond broken legacy paths; README still lists "SIGMET / G-AIRMET polygons (M6)" and M7 old wording (round-2 plan merged M6 into M5 and re-scoped M7).
+
+## M2b — Tooling and small API fixes — 2026-12-10 — DONE
+Branch: reactivate/M2b (stacked on reactivate/M2 @ 2aa685e; not committed, all changes unstaged; `.github/` untracked)
+Changed files:
+- `pyproject.toml`: dev group adds `httpx2==2.18.1` and `ruff==0.17.6`; `[tool.ruff]` line-length 110, target py312, `extend-exclude = ["legacy"]`; `[tool.ruff.lint]` select `E,F,I,UP,B`
+- `uv.lock`: relocked (added httpx2, httpcore2, httpx2-jsfetch, truststore, ruff)
+- `wogm/gfs.py`: new `RunNotFound(RuntimeError)`; `fetch_field` raises it when the AWS idx answers 404 AND NOMADS says the run is missing (404, or 403 with "not yet available"/"no longer available"/"has expired" in the body); every other failure still raises `RuntimeError`. One line re-wrapped by `ruff format` (E501)
+- `wogm/app.py`: `get_field` maps `gfs.RunNotFound` to HTTP 404 (other load errors stay 502)
+- `tests/test_app.py`: `test_missing_run_is_404_other_upstream_errors_502` (monkeypatched `gfs.fetch_field`; RunNotFound -> 404, RuntimeError -> 502); long line wrapped
+- `tests/test_gfs.py`: `test_fetch_field_run_not_found` (3 cases) and `test_fetch_field_other_errors_are_not_run_not_found` (AWS 503, NOMADS 500, NOMADS 403 "blocked"), both with `httpx.MockTransport`; long line wrapped
+- `tests/conftest.py`, `tests/test_render.py`: E501 line wraps only (`ruff format`)
+- `.github/workflows/ci.yml` (new): push + pull_request; matrix `ubuntu-latest`, `windows-latest` (fail-fast off); `actions/checkout@v7`, `astral-sh/setup-uv@v10` (uv 0.13.13), `uv sync --locked`, `uv run ruff check .`, `uv run pytest -q`; `permissions: contents: read`
+- `harness/PLAN.md`: M2b heading marked DONE, task boxes ticked
+How to run: `uv sync`, then `uv run ruff check .` and `uv run pytest -q`; server `uv run uvicorn wogm.app:app --port 8000`
+Verification (Git Bash unless noted):
+- `uv sync` -> first run failed with `failed to remove directory ...\.venv\Lib\site-packages\wogm-0.1.0.dist-info\licenses: Access is denied. (os error 5)`; re-run -> `Checked 46 packages`, exit 0. `uv sync --locked` -> exit 0
+- Before fixes, `uv run ruff check .` -> 5 x E501 (tests/conftest.py:19, tests/test_app.py:87, tests/test_gfs.py:83, tests/test_render.py:103, wogm/gfs.py:216); fixed with `uv run ruff format .` (5 files, line wraps only)
+- `uv run ruff check .` -> `All checks passed!`, exit 0 -> PASS (`--show-files` lists only pyproject.toml, tests/*.py, wogm/*.py; legacy/ excluded). `uv run ruff format --check .` -> `26 files already formatted`
+- `uv run pytest -q` -> `41 passed in 1.00s` (was `33 passed, 1 warning`); no StarletteDeprecationWarning in the summary -> PASS. `uv run pytest -q -W error::DeprecationWarning` -> `41 passed`. `starlette.testclient` imports `httpx2` (`t.httpx.__name__` -> `httpx2`, Starlette 1.10.0), so TestClient picks it up
+- Server on port 8000 (PowerShell `Start-Process`, stopped afterwards by PID): `curl.exe -s -o NUL -w "%{http_code}\n" http://127.0.0.1:8000/tiles/t2m/2030010100/0/0/0/0.png` -> `404` -> PASS; body `{"detail":"GFS run 2030010100 f000 not found on AWS or NOMADS"}`. Control: `/tiles/t2m/latest/0/0/0/0.png` -> `200`. Server log: `"GET /tiles/t2m/2030010100/0/0/0/0.png HTTP/1.1" 404 Not Found`
+- `.github/workflows/ci.yml` exists -> PASS. Parsed with PyYAML: triggers `push`, `pull_request`; matrix `['ubuntu-latest', 'windows-latest']`; steps `actions/checkout@v7, astral-sh/setup-uv@v10, uv sync --locked, uv run ruff check ., uv run pytest -q`. The three `run` commands pass locally on Windows (above). Action tags checked against the GitHub releases API (checkout v7.0.1, setup-uv v10.4.2 latest). CI run itself -> UNVERIFIED (needs a push). actionlint was not run (the tool call was denied in this session)
+Deviations from plan:
+- NOMADS does not answer 404 for missing runs: live checks on 2026-12-10 gave AWS idx `404` and NOMADS filter `403` with "This data is not yet available" (2030010100) or "This data has expired and is no longer available" (2015010100). So "NOMADS missing" = 404 or 403 with those messages; a 403 without them (e.g. throttling/block page) stays 502
+- `ruff` `extend-exclude = ["legacy"]` added in `pyproject.toml` (caller instruction; legacy has Python 2 files)
+- CI pins uv 0.13.13 to match local; setup-uv v10.4.2 bundles checksums only up to 0.13.12, which is fine because `require-checksums` defaults to false
+Open issues / follow-ups:
+- USER: push the branch to run CI on GitHub (both OS legs UNVERIFIED until then)
+- The `wogm` package still depends on runtime `httpx==0.29.0` (used by `wogm/gfs.py`); only the test client uses `httpx2`. Migrating runtime code to httpx2 is optional, not needed
+- Git warns `LF will be replaced by CRLF` for uv.lock/edited files (core.autocrlf); content is unaffected

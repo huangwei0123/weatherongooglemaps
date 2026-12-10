@@ -16,7 +16,9 @@ def make_global_field(fill: float | None = None) -> xr.DataArray:
         values = 273.15 + np.repeat(lat[:, None], lon.size, axis=1)
     else:
         values = np.full((lat.size, lon.size), fill)
-    return xr.DataArray(values, coords={"latitude": lat, "longitude": lon}, dims=("latitude", "longitude"), name="t2m")
+    return xr.DataArray(
+        values, coords={"latitude": lat, "longitude": lon}, dims=("latitude", "longitude"), name="t2m"
+    )
 
 
 @pytest.fixture

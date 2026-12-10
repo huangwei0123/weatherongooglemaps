@@ -100,7 +100,11 @@ def test_nan_is_transparent():
 def test_regional_grid_outside_is_nan():
     lat = np.arange(20.0, 60.5, 0.5)
     lon = np.arange(230.0, 300.5, 0.5)  # 130W..60W in 0..360 convention
-    da = xr.DataArray(np.ones((lat.size, lon.size)), coords={"latitude": lat, "longitude": lon}, dims=("latitude", "longitude"))
+    da = xr.DataArray(
+        np.ones((lat.size, lon.size)),
+        coords={"latitude": lat, "longitude": lon},
+        dims=("latitude", "longitude"),
+    )
     got = sample(da, np.array([-100.0, 0.0]), np.array([40.0, 40.0]))
     assert got[0] == pytest.approx(1.0)
     assert np.isnan(got[1])

@@ -11,6 +11,8 @@ from PIL import Image
 from tests.conftest import make_global_field
 from wogm import app as app_module
 
+REAL_LOAD_FIELD = app_module.load_field
+
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
@@ -84,7 +86,9 @@ def test_config_stub_without_local(client, monkeypatch, tmp_path):
 
 
 def test_config_local_served(client, monkeypatch, tmp_path):
-    (tmp_path / "config.local.js").write_text('window.WOGM_CONFIG = { MAPS_API_KEY: "test-key", MAP_ID: "" };')
+    (tmp_path / "config.local.js").write_text(
+        'window.WOGM_CONFIG = { MAPS_API_KEY: "test-key", MAP_ID: "" };'
+    )
     monkeypatch.setattr(app_module, "WEB_DIR", tmp_path)
     r = client.get("/config.js")
     assert r.status_code == 200
@@ -95,3 +99,21 @@ def test_index_served(client):
     r = client.get("/")
     assert r.status_code == 200
     assert "main.js" in r.text
+
+
+@pytest.mark.parametrize(
+    ("exc", "status"),
+    [
+        (app_module.gfs.RunNotFound("GFS run 2030010100 f000 not found on AWS or NOMADS"), 404),
+        (RuntimeError("could not fetch: AWS: 503; NOMADS: 500"), 502),
+    ],
+)
+def test_missing_run_is_404_other_upstream_errors_502(client, monkeypatch, exc, status):
+    def fake_fetch(*args, **kwargs):
+        raise exc
+
+    monkeypatch.setattr(app_module, "load_field", REAL_LOAD_FIELD)
+    monkeypatch.setattr(app_module.gfs, "fetch_field", fake_fetch)
+    r = client.get("/tiles/t2m/2030010100/0/0/0/0.png")
+    assert r.status_code == status
+    assert str(exc) in r.json()["detail"]

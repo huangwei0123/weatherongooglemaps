@@ -88,6 +88,8 @@ def get_field(layer: Layer, run: str, fhr: int) -> xr.DataArray:
                 _fields[key] = load_field(layer, run, fhr)
             except HTTPException:
                 raise
+            except gfs.RunNotFound as exc:
+                raise HTTPException(404, str(exc)) from exc
             except Exception as exc:
                 raise HTTPException(502, f"could not load GFS field: {exc}") from exc
             # keep memory bounded: a 0.25 deg global field is ~8 MB as float64

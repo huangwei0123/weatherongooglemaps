@@ -152,13 +152,13 @@ Conventions: Python 3.12 via `uv`; all downloads go under the git-ignored `data/
   - `uv sync` exits 0, and `uv run pytest -q` passes (33 or more tests).
 - Out of scope: editing legacy code; history rewrite; docs refresh beyond broken links (documenter phase).
 
-### M2b — Tooling and small API fixes
+### M2b — Tooling and small API fixes — **DONE** (reactivate/M2b; CI run UNVERIFIED until push)
 - Goal: lint and CI exist, the test warning is gone, and a missing GFS run returns 404.
 - Tasks:
-  - [ ] `pyproject.toml`: add `ruff==0.17.6` and `httpx2==2.18.1` to the dev group (check that Starlette's TestClient picks up `httpx2`; if it does not, keep `httpx` and note why). Add `[tool.ruff]` (line-length 110, target py312, rules `E,F,I,UP,B`). Run `uv lock`.
-  - [ ] Fix the ruff findings in `wogm/` and `tests/` (formatting-only changes are OK; no behaviour changes).
-  - [ ] Create `.github/workflows/ci.yml`: on push and pull request, `astral-sh/setup-uv`, `uv sync --locked`, `uv run ruff check .`, `uv run pytest -q`, on `ubuntu-latest` and `windows-latest`.
-  - [ ] `wogm/gfs.py` / `wogm/app.py`: when both AWS and NOMADS answer 404 for an explicit run, raise a `RunNotFound` and map it to **404** (keep 502 for other upstream errors). Add a test in `tests/test_app.py` with a monkeypatched fetch.
+  - [x] `pyproject.toml`: add `ruff==0.17.6` and `httpx2==2.18.1` to the dev group (check that Starlette's TestClient picks up `httpx2`; if it does not, keep `httpx` and note why). Add `[tool.ruff]` (line-length 110, target py312, rules `E,F,I,UP,B`). Run `uv lock`.
+  - [x] Fix the ruff findings in `wogm/` and `tests/` (formatting-only changes are OK; no behaviour changes).
+  - [x] Create `.github/workflows/ci.yml`: on push and pull request, `astral-sh/setup-uv`, `uv sync --locked`, `uv run ruff check .`, `uv run pytest -q`, on `ubuntu-latest` and `windows-latest`.
+  - [x] `wogm/gfs.py` / `wogm/app.py`: when both AWS and NOMADS answer 404 for an explicit run, raise a `RunNotFound` and map it to **404** (keep 502 for other upstream errors). Add a test in `tests/test_app.py` with a monkeypatched fetch.
 - Acceptance criteria:
   - `uv run ruff check .` exits 0.
   - `uv run pytest -q` passes, with no `StarletteDeprecationWarning` in the summary (or the WORKLOG explains why it stays).

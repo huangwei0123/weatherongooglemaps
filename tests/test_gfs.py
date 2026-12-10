@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 import pytest
 
 from wogm import gfs
@@ -80,10 +81,57 @@ def test_parse_run_id_rejects(bad):
 
 
 def test_cycle_floor():
-    assert gfs._cycle_floor(datetime(2026, 12, 9, 17, 59, tzinfo=UTC)) == datetime(2026, 12, 9, 12, tzinfo=UTC)
+    assert gfs._cycle_floor(datetime(2026, 12, 9, 17, 59, tzinfo=UTC)) == datetime(
+        2026, 12, 9, 12, tzinfo=UTC
+    )
 
 
 def test_local_runs(tmp_path):
     for name in ["2026120900", "2026120912", "notarun"]:
         (tmp_path / "gfs" / name).mkdir(parents=True)
     assert gfs.local_runs(tmp_path) == ["2026120912", "2026120900"]
+
+
+def _mock_client(monkeypatch, handler):
+    monkeypatch.setattr(gfs, "_client", lambda: httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+EXPIRED_HTML = "<h1>Request for old data</h1><p>This data has expired and is no longer available. </p>"
+FUTURE_HTML = "<h1>Request for future data</h1><p>This data is not yet available. </p>"
+
+
+@pytest.mark.parametrize(
+    ("nomads_status", "nomads_body"),
+    [(404, "not found"), (403, FUTURE_HTML), (403, EXPIRED_HTML)],
+)
+def test_fetch_field_run_not_found(monkeypatch, tmp_path, nomads_status, nomads_body):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "noaa-gfs-bdp-pds.s3.amazonaws.com":
+            return httpx.Response(404, text="NoSuchKey")
+        return httpx.Response(nomads_status, text=nomads_body)
+
+    _mock_client(monkeypatch, handler)
+    with pytest.raises(gfs.RunNotFound):
+        gfs.fetch_field(datetime(2030, 1, 1, 0, tzinfo=UTC), data_dir=tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("aws_status", "nomads_status", "nomads_body"),
+    [
+        (503, 404, "not found"),  # AWS outage: not proof the run is missing
+        (404, 500, "server error"),  # NOMADS outage
+        (404, 403, "<p>You have been blocked</p>"),  # throttling, not a missing run
+    ],
+)
+def test_fetch_field_other_errors_are_not_run_not_found(
+    monkeypatch, tmp_path, aws_status, nomads_status, nomads_body
+):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "noaa-gfs-bdp-pds.s3.amazonaws.com":
+            return httpx.Response(aws_status)
+        return httpx.Response(nomads_status, text=nomads_body)
+
+    _mock_client(monkeypatch, handler)
+    with pytest.raises(RuntimeError) as info:
+        gfs.fetch_field(datetime(2030, 1, 1, 0, tzinfo=UTC), data_dir=tmp_path)
+    assert not isinstance(info.value, gfs.RunNotFound)

@@ -53,6 +53,20 @@ class IdxEntry:
         return f"bytes={self.start}-" + ("" if self.end is None else str(self.end))
 
 
+class RunNotFound(RuntimeError):
+    """Neither AWS nor NOMADS has the requested run (missing, not yet published, or expired)."""
+
+
+# NOMADS answers 403 (not 404) with one of these messages for future or expired runs.
+_NOMADS_MISSING_MARKERS = ("not yet available", "no longer available", "has expired")
+
+
+def _nomads_says_missing(r: httpx.Response) -> bool:
+    if r.status_code == 404:
+        return True
+    return r.status_code == 403 and any(m in r.text for m in _NOMADS_MISSING_MARKERS)
+
+
 def run_id(run: datetime) -> str:
     return run.strftime("%Y%m%d%H")
 
@@ -173,9 +187,11 @@ def fetch_field(
     if path.exists() and path.stat().st_size > 0:
         return path
     errors: list[str] = []
+    aws_missing = nomads_missing = False
     with _client() as client:
         try:
             r = client.get(aws_idx_url(run, fhr))
+            aws_missing = r.status_code == 404
             r.raise_for_status()
             entry = find_entry(parse_idx(r.text), var, level)
             g = client.get(aws_grib_url(run, fhr), headers={"Range": entry.range_header})
@@ -188,6 +204,7 @@ def fetch_field(
             errors.append(f"AWS: {exc}")
         try:
             g = client.get(NOMADS_FILTER, params=_nomads_params(run, fhr, var, level))
+            nomads_missing = _nomads_says_missing(g)
             g.raise_for_status()
             if not g.content.startswith(b"GRIB"):
                 raise ValueError("NOMADS response is not a GRIB message")
@@ -195,6 +212,8 @@ def fetch_field(
             return path
         except (httpx.HTTPError, ValueError) as exc:
             errors.append(f"NOMADS: {exc}")
+    if aws_missing and nomads_missing:
+        raise RunNotFound(f"GFS run {run_id(run)} f{fhr:03d} not found on AWS or NOMADS")
     raise RuntimeError(f"could not fetch {var}:{level} f{fhr:03d} for {run_id(run)}: " + "; ".join(errors))
 
 
@@ -213,7 +232,9 @@ def local_runs(data_dir: Path | None = None) -> list[str]:
     base = (data_dir or DATA_DIR) / "gfs"
     if not base.is_dir():
         return []
-    return sorted((p.name for p in base.iterdir() if p.is_dir() and re.fullmatch(r"\d{10}", p.name)), reverse=True)
+    return sorted(
+        (p.name for p in base.iterdir() if p.is_dir() and re.fullmatch(r"\d{10}", p.name)), reverse=True
+    )
 
 
 def _cmd_fetch(args: argparse.Namespace) -> int:
