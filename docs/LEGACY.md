@@ -31,17 +31,18 @@ the table below are relative to `legacy/`.
 - **Google Maps features were removed:** `signed_in`, `sensor`,
   `FusionTablesLayer`, `HeatmapLayer` (decommissioned May 2026) and `MarkerImage`.
 
-## Status of each part (2026-12-09)
+## Status of each part (2026-12-10, after M4a)
 
 | Legacy part | Status | Replacement |
 |---|---|---|
 | GFS ingest | **Rewritten** | `wogm/gfs.py`: Python 3, AWS `.idx` byte ranges, NOMADS fallback, cfgrib instead of NetCDF conversion |
-| Tile pre-generation + ToD (NCL, G-WAN, shm/semaphores) | **Rewritten** | `wogm/render.py` + `wogm/app.py`: in-process numpy/matplotlib/Pillow rendering on request, disk cache, XYZ addressing |
-| Front-ends | **Rewritten (minimal)** | `web/`: plain ES module, Leaflet/OSM by default, optional Google `ImageMapType`. Slider and layer menus are planned (M3, M4). |
+| Tile pre-generation + ToD (NCL, G-WAN, shm/semaphores) | **Rewritten** | `wogm/render.py` + `wogm/grids.py` + `wogm/app.py`: in-process numpy/matplotlib/Pillow rendering on request, disk cache, XYZ addressing |
+| `eKeys*.json` (available times, hours, zooms) | **Rewritten** | `/api/layers` (levels, fhrs, legend) and `/api/runs/latest?source=` |
+| Front-ends | **Rewritten** | `web/`: plain ES module, Leaflet/OSM by default, optional Google `ImageMapType` (UNVERIFIED). Layer, level, forecast-slider, opacity and legend controls (M3, M4a) take the place of the old `uvmap` menus and slider |
 | `app.py` Flask stub | **Archived** | `git mv` to `legacy/app.py` (M1). `wogm/app.py` replaces it. |
-| GTG turbulence | Not started | numpy port planned (M7). `gtg.f90` stays as the reference. Numerical equivalence cannot be checked here (no gfortran; `gtg.so` is macOS-only). |
-| PIREPs | Not started | AWC Data API planned (M5). Verification statistics are out of scope for now. |
-| SIGWX | Not started | Public AWC SIGMET / G-AIRMET polygons planned (M6). A public WAFS SIGWX source is not verified. |
+| GTG turbulence | **Replaced over CONUS by NOAA's product; port planned** | M4a serves NOAA DAFS GTG v4 EDR (`gtg_edr`, CONUS 3 km). A numpy port of the legacy diagnostics as a global GFS layer, benchmarked against DAFS and PIREPs, is planned (M7). `gtg.f90` stays as the reference. Fortran equivalence cannot be checked here (no gfortran; `gtg.so` is macOS-only). |
+| SIGWX | **Partly replaced** | Icing and turbulence: DAFS IFI (`ifi_prob`, `ifi_sev`) and GTG tiles (M4a, CONUS). SIGMET / international SIGMET / G-AIRMET polygons planned (M5). A public WAFS SIGWX source is not verified. |
+| PIREPs + verification | Not started | AWC Data API overlay planned (M5); scoring port planned (M7). |
 | Everything else | **Archived** | `git mv` into `legacy/` in M2 (history kept); `._*` and `*.orig` junk deleted. |
 
 All legacy code now sits under `legacy/` with its original relative paths

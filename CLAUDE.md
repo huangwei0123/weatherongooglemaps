@@ -10,17 +10,15 @@ Not for operational use. License: **MIT**.
 
 | Path | What it is |
 |---|---|
-| `wogm/` | New Python 3.12 package: GFS fetch (`gfs.py`), layer registry (`layers.py`), XYZ tile renderer (`render.py`), FastAPI app (`app.py`) |
+| `wogm/` | Python 3.12 package: GFS fetch (`gfs.py`), NOAA DAFS GTG/IFI fetch (`dafs.py`), run sources (`sources.py`), lat/lon + projected samplers via pyproj (`grids.py`), layer registry (`layers.py`), XYZ tile renderer (`render.py`), FastAPI app (`app.py`) |
 | `web/` | Front-end: `index.html`, `main.js` (Leaflet + OSM by default; Google Maps when `MAPS_API_KEY` / `MAP_PROVIDER` set), `config.example.js` |
 | `tests/` | pytest suite (offline; network calls monkeypatched) |
 | `docs/`, `README.md`, `CHANGELOG.md` | Documentation (maintained by the documenter agent) |
 | `harness/` | Agent hand-off files: `PLAN.md`, `WORKLOG.md`, `EVALUATION.md` |
-| `legacy/` | Archived 2015 code (`app.py` now; all legacy dirs after M2): GTG turbulence (`gtg.f90`), PIREP verification, SIGWX, tile-on-demand (NCL + G-WAN + C shared memory), old front-ends (`uvmap/`, `weather-map-tool/`). Python 2 / NCL — reference only, not run |
+| `legacy/` | Archived 2015 code (since M2): GTG turbulence (`gtg.f90`), PIREP verification, SIGWX, tile-on-demand (NCL + G-WAN + C shared memory), old front-ends (`uvmap/`, `weather-map-tool/`). Python 2 / NCL — reference only, not run |
 | `data/` | Git-ignored download and tile cache |
+| `.github/workflows/ci.yml` | CI: `uv sync --locked`, `ruff check`, `pytest` on Ubuntu + Windows |
 
-Until M2 is done, legacy directories (`gfs/`, `tod/`, `sigwx/`, `sigwx.ngwx/`,
-`uvmap/`, `weather-map-tool/`, `test/`, `tst/`, `tmp/`, root `*.html`) are
-still at the repo root.
 
 ## Ground rules for every agent
 
@@ -36,6 +34,7 @@ still at the repo root.
 - Public data sources: NOAA GFS via AWS Open Data (`noaa-gfs-bdp-pds`) with
   NOMADS fallback; NOAA DAFS GTG/IFI via NOMADS; PIREPs/SIGMETs via
   `https://aviationweather.gov/api/data/`.
+- Before finishing any code change: `uv run ruff check .` and `uv run pytest -q` must pass; tests stay offline.
 - Branches: one per milestone, `reactivate/M<n>`, stacked on the previous
   milestone's branch. Never commit, merge, or push unless the user asks.
 
