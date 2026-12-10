@@ -1,1 +1,17 @@
 sigwx/weatherongooglemap-edf0ada8eb8a.json
+
+# secrets
+googlemap.key
+.env
+web/config.local.js
+
+# data caches (GFS grib/idx, rendered tiles)
+data/
+*.idx
+!tests/fixtures/*.idx
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
