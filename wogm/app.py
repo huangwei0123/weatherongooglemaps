@@ -1,4 +1,5 @@
-"""FastAPI app: layer metadata and legends, latest-run info, on-demand XYZ tiles, static front-end.
+"""FastAPI app: layer metadata and legends, latest-run info, on-demand XYZ tiles, AWC PIREP and
+SIGMET/G-AIRMET GeoJSON, static front-end.
 
 Run with ``uv run uvicorn wogm.app:app --port 8000`` and open http://127.0.0.1:8000/.
 """
@@ -16,12 +17,18 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from wogm import dafs, gfs
+from wogm import awc, dafs, gfs
 from wogm.layers import LAYERS, Layer, legend
 from wogm.render import render_tile
 from wogm.sources import SOURCES, Source
 
 log = logging.getLogger("wogm")
+if not log.handlers:  # show wogm INFO lines (e.g. AWC upstream requests vs cache hits) in the server log
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s: %(message)s"))
+    log.addHandler(_handler)
+    log.setLevel(logging.INFO)
+    log.propagate = False
 
 WEB_DIR = gfs.REPO_ROOT / "web"
 MAX_ZOOM = 7
@@ -152,6 +159,42 @@ def api_layer_legend(name: str) -> dict:
 @app.get("/api/runs/latest")
 def api_runs_latest(source: str = "gfs") -> dict:
     return latest_run_info(get_source(source))
+
+
+def _awc_call(fn, *args) -> dict:
+    try:
+        return fn(*args)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except awc.AwcRateLimited as exc:
+        raise HTTPException(503, f"AWC request budget exhausted, retry in a minute: {exc}") from exc
+    except awc.AwcError as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/pireps")
+def api_pireps(
+    bbox: str | None = Query(
+        None, description="minLat,minLon,maxLat,maxLon (AWC order); default CONUS 20,-130,55,-60"
+    ),
+    age: int = Query(awc.DEFAULT_AGE_H, description=f"hours back, 1-{awc.MAX_AGE_H}"),
+    fl: str | None = Query(None, description="keep reports within ±2000 ft of this flight level, e.g. FL340"),
+) -> dict:
+    """Pilot reports (PIREP/AIREP) from the AWC Data API as GeoJSON points (cached 5 min)."""
+    try:
+        box = awc.parse_bbox(bbox)
+        level = awc.parse_fl(fl)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return awc.filter_fl(_awc_call(awc.pireps, box, age), level)
+
+
+@app.get("/api/advisories")
+def api_advisories(
+    type: str = Query("sigmet", description="sigmet (US), isigmet (international) or gairmet (CONUS)"),
+) -> dict:
+    """SIGMET / international SIGMET / G-AIRMET polygons from the AWC Data API as GeoJSON (cached 5 min)."""
+    return _awc_call(awc.advisories, type)
 
 
 @app.get(

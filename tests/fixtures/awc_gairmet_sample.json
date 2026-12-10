@@ -1,0 +1,450 @@
+[
+ {
+  "tag": "8C",
+  "forecastHour": 0,
+  "validTime": "2026-12-10T21:00:00.000Z",
+  "hazard": "ICE",
+  "geometryType": "AREA",
+  "latlonpairs": 23,
+  "frequency": null,
+  "severity": "MOD",
+  "due_to": "ICE",
+  "status": "NRML",
+  "top": "170",
+  "base": "FZL",
+  "fzltop": "070",
+  "fzlbase": "020",
+  "level": null,
+  "receiptTime": 1796935548,
+  "issueTime": 1796935500,
+  "expireTime": 1796958000,
+  "product": "ZULU",
+  "geom": "AREA",
+  "coords": [
+   {
+    "lat": "49.00",
+    "lon": "-113.84"
+   },
+   {
+    "lat": "48.31",
+    "lon": "-113.57"
+   },
+   {
+    "lat": "47.89",
+    "lon": "-114.98"
+   },
+   {
+    "lat": "47.11",
+    "lon": "-116.37"
+   },
+   {
+    "lat": "46.97",
+    "lon": "-117.20"
+   },
+   {
+    "lat": "47.49",
+    "lon": "-117.88"
+   },
+   {
+    "lat": "47.81",
+    "lon": "-118.80"
+   },
+   {
+    "lat": "45.98",
+    "lon": "-120.35"
+   },
+   {
+    "lat": "45.00",
+    "lon": "-121.16"
+   },
+   {
+    "lat": "43.09",
+    "lon": "-121.83"
+   },
+   {
+    "lat": "41.33",
+    "lon": "-123.83"
+   },
+   {
+    "lat": "40.14",
+    "lon": "-125.97"
+   },
+   {
+    "lat": "39.92",
+    "lon": "-127.08"
+   },
+   {
+    "lat": "45.09",
+    "lon": "-126.52"
+   },
+   {
+    "lat": "46.44",
+    "lon": "-127.21"
+   },
+   {
+    "lat": "48.23",
+    "lon": "-128.14"
+   },
+   {
+    "lat": "48.56",
+    "lon": "-124.83"
+   },
+   {
+    "lat": "48.08",
+    "lon": "-123.61"
+   },
+   {
+    "lat": "48.31",
+    "lon": "-123.24"
+   },
+   {
+    "lat": "48.93",
+    "lon": "-122.30"
+   },
+   {
+    "lat": "48.86",
+    "lon": "-121.02"
+   },
+   {
+    "lat": "48.98",
+    "lon": "-117.48"
+   },
+   {
+    "lat": "49.00",
+    "lon": "-113.84"
+   }
+  ]
+ },
+ {
+  "tag": "4W",
+  "forecastHour": 0,
+  "validTime": "2026-12-10T21:00:00.000Z",
+  "hazard": "TURB-HI",
+  "geometryType": "AREA",
+  "latlonpairs": 13,
+  "frequency": null,
+  "severity": "MOD",
+  "due_to": null,
+  "status": "NRML",
+  "top": "300",
+  "base": "160",
+  "fzltop": null,
+  "fzlbase": null,
+  "level": null,
+  "receiptTime": 1796934843,
+  "issueTime": 1796935500,
+  "expireTime": 1796958000,
+  "product": "TANGO",
+  "geom": "AREA",
+  "coords": [
+   {
+    "lat": "40.36",
+    "lon": "-77.64"
+   },
+   {
+    "lat": "40.04",
+    "lon": "-76.12"
+   },
+   {
+    "lat": "38.44",
+    "lon": "-75.47"
+   },
+   {
+    "lat": "36.37",
+    "lon": "-78.08"
+   },
+   {
+    "lat": "34.38",
+    "lon": "-80.66"
+   },
+   {
+    "lat": "34.13",
+    "lon": "-82.30"
+   },
+   {
+    "lat": "34.49",
+    "lon": "-83.43"
+   },
+   {
+    "lat": "35.67",
+    "lon": "-83.74"
+   },
+   {
+    "lat": "37.44",
+    "lon": "-83.45"
+   },
+   {
+    "lat": "38.54",
+    "lon": "-82.42"
+   },
+   {
+    "lat": "39.59",
+    "lon": "-80.76"
+   },
+   {
+    "lat": "40.06",
+    "lon": "-79.06"
+   },
+   {
+    "lat": "40.36",
+    "lon": "-77.64"
+   }
+  ]
+ },
+ {
+  "tag": "1C",
+  "forecastHour": 0,
+  "validTime": "2026-12-10T21:00:00.000Z",
+  "hazard": "FZLVL",
+  "geometryType": "LINE",
+  "latlonpairs": 15,
+  "frequency": null,
+  "severity": null,
+  "due_to": null,
+  "status": "NRML",
+  "top": null,
+  "base": null,
+  "fzltop": null,
+  "fzlbase": null,
+  "level": "040",
+  "receiptTime": 1796935548,
+  "issueTime": 1796935500,
+  "expireTime": 1796958000,
+  "product": "ZULU",
+  "geom": "LINE",
+  "coords": [
+   {
+    "lat": "40.27",
+    "lon": "-133.33"
+   },
+   {
+    "lat": "40.43",
+    "lon": "-131.82"
+   },
+   {
+    "lat": "40.71",
+    "lon": "-130.13"
+   },
+   {
+    "lat": "41.04",
+    "lon": "-128.76"
+   },
+   {
+    "lat": "41.67",
+    "lon": "-127.31"
+   },
+   {
+    "lat": "42.32",
+    "lon": "-126.34"
+   },
+   {
+    "lat": "43.10",
+    "lon": "-125.27"
+   },
+   {
+    "lat": "43.95",
+    "lon": "-124.43"
+   },
+   {
+    "lat": "44.64",
+    "lon": "-123.64"
+   },
+   {
+    "lat": "45.26",
+    "lon": "-122.72"
+   },
+   {
+    "lat": "46.10",
+    "lon": "-122.09"
+   },
+   {
+    "lat": "47.11",
+    "lon": "-121.85"
+   },
+   {
+    "lat": "48.23",
+    "lon": "-121.71"
+   },
+   {
+    "lat": "49.49",
+    "lon": "-121.84"
+   },
+   {
+    "lat": "49.79",
+    "lon": "-122.09"
+   }
+  ]
+ },
+ {
+  "tag": "1C",
+  "forecastHour": 0,
+  "validTime": "2026-12-10T21:00:00.000Z",
+  "hazard": "FZLVL",
+  "geometryType": "AREA",
+  "latlonpairs": 13,
+  "frequency": null,
+  "severity": null,
+  "due_to": null,
+  "status": "NRML",
+  "top": null,
+  "base": null,
+  "fzltop": null,
+  "fzlbase": null,
+  "level": "SFC",
+  "receiptTime": 1796935548,
+  "issueTime": 1796935500,
+  "expireTime": 1796958000,
+  "product": "ZULU",
+  "geom": "LINE",
+  "coords": [
+   {
+    "lat": "40.65",
+    "lon": "-106.80"
+   },
+   {
+    "lat": "40.29",
+    "lon": "-106.92"
+   },
+   {
+    "lat": "39.99",
+    "lon": "-106.98"
+   },
+   {
+    "lat": "39.94",
+    "lon": "-106.98"
+   },
+   {
+    "lat": "39.58",
+    "lon": "-106.96"
+   },
+   {
+    "lat": "39.48",
+    "lon": "-106.92"
+   },
+   {
+    "lat": "39.41",
+    "lon": "-106.45"
+   },
+   {
+    "lat": "39.62",
+    "lon": "-106.35"
+   },
+   {
+    "lat": "39.98",
+    "lon": "-106.30"
+   },
+   {
+    "lat": "40.33",
+    "lon": "-106.32"
+   },
+   {
+    "lat": "40.68",
+    "lon": "-106.43"
+   },
+   {
+    "lat": "40.87",
+    "lon": "-106.61"
+   },
+   {
+    "lat": "40.65",
+    "lon": "-106.80"
+   }
+  ]
+ },
+ {
+  "tag": "1E",
+  "forecastHour": 0,
+  "validTime": "2026-12-10T21:00:00.000Z",
+  "hazard": "IFR",
+  "geometryType": "AREA",
+  "latlonpairs": 18,
+  "frequency": null,
+  "severity": null,
+  "due_to": "CIG BLW 010 VIS BLW 3SM BR FG",
+  "status": "NRML",
+  "top": null,
+  "base": null,
+  "fzltop": null,
+  "fzlbase": null,
+  "level": null,
+  "receiptTime": 1796934753,
+  "issueTime": 1796935500,
+  "expireTime": 1796958000,
+  "product": "SIERRA",
+  "geom": "AREA",
+  "coords": [
+   {
+    "lat": "45.29",
+    "lon": "-110.41"
+   },
+   {
+    "lat": "45.21",
+    "lon": "-109.76"
+   },
+   {
+    "lat": "44.84",
+    "lon": "-109.48"
+   },
+   {
+    "lat": "43.00",
+    "lon": "-109.37"
+   },
+   {
+    "lat": "42.88",
+    "lon": "-109.53"
+   },
+   {
+    "lat": "42.88",
+    "lon": "-109.77"
+   },
+   {
+    "lat": "43.10",
+    "lon": "-110.04"
+   },
+   {
+    "lat": "43.47",
+    "lon": "-110.31"
+   },
+   {
+    "lat": "43.89",
+    "lon": "-110.87"
+   },
+   {
+    "lat": "44.39",
+    "lon": "-111.52"
+   },
+   {
+    "lat": "44.33",
+    "lon": "-111.93"
+   },
+   {
+    "lat": "44.16",
+    "lon": "-112.43"
+   },
+   {
+    "lat": "44.09",
+    "lon": "-113.03"
+   },
+   {
+    "lat": "44.20",
+    "lon": "-113.38"
+   },
+   {
+    "lat": "44.41",
+    "lon": "-113.19"
+   },
+   {
+    "lat": "44.81",
+    "lon": "-112.47"
+   },
+   {
+    "lat": "45.13",
+    "lon": "-111.33"
+   },
+   {
+    "lat": "45.29",
+    "lon": "-110.41"
+   }
+  ]
+ }
+]

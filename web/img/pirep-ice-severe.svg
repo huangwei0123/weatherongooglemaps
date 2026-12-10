@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <!-- wogm self-made PIREP symbol: icing, severe (3 bars). MIT licence. -->
+  <title>Icing PIREP: severe</title>
+  <circle cx="12" cy="12" r="11" fill="#fff" fill-opacity="0.9" stroke="#c62828" stroke-width="1.5"/>
+  <g fill="none" stroke="#c62828" stroke-width="2.2" stroke-linecap="round"><path d="M5 8 A7 8 0 0 0 19 8"/><path d="M8.5 5.5 V17.5"/><path d="M12 5.5 V17.5"/><path d="M15.5 5.5 V17.5"/></g>
+</svg>

@@ -38,6 +38,26 @@
       <input id="opacity" type="range" min="0" max="100" step="5" value="60">
       <span id="opacity-label">60%</span>
     </div>
+    <fieldset id="overlays">
+      <legend>AWC reports and advisories</legend>
+      <label><input type="checkbox" data-overlay="pireps"> PIREPs (last 2 h, CONUS)</label>
+      <label class="sub" id="fl-filter-row" title="Only PIREPs whose flight level or reported layer is within ±2000 ft of the selected level">
+        <input type="checkbox" id="fl-filter"> only ±2000 ft of <span id="fl-filter-level">level</span></label>
+      <label><input type="checkbox" data-overlay="sigmet"> SIGMET (US)</label>
+      <label><input type="checkbox" data-overlay="isigmet"> International SIGMET</label>
+      <label><input type="checkbox" data-overlay="gairmet"> G-AIRMET (CONUS)</label>
+      <div class="row">
+        <button type="button" id="overlay-refresh">Refresh</button>
+        <span id="overlay-status" aria-live="polite"></span>
+      </div>
+      <div id="pirep-key" hidden>
+        <span><img src="/img/pirep-turb-light.svg" alt="">
+          <img src="/img/pirep-turb-moderate.svg" alt=""><img src="/img/pirep-turb-severe.svg" alt=""> turbulence</span>
+        <span><img src="/img/pirep-ice-light.svg" alt="">
+          <img src="/img/pirep-ice-moderate.svg" alt=""><img src="/img/pirep-ice-severe.svg" alt=""> icing</span>
+        <span class="key-note">light / moderate / severe; grey dot: none reported</span>
+      </div>
+    </fieldset>
   </div>
   <div id="legend" hidden>
     <div id="legend-title"></div>

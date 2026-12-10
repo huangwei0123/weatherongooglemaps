@@ -279,3 +279,16 @@ def test_cli_fetch(monkeypatch, tmp_path, capsys):
     assert rc == 0
     assert capsys.readouterr().out.strip() == "2026121018"
     assert calls == [(RUN.replace(hour=18), "gtg", 1, "EDPARM", "340")]
+
+
+@pytest.mark.parametrize("name", ["dafs_gtg_sample.idx", "dafs_ifi_sample.idx"])
+def test_parse_idx_crlf_fixture(name):
+    """A CRLF copy of the fixture (Windows checkout without .gitattributes) parses identically."""
+    lf = (FIXTURES / name).read_bytes().decode("ascii").replace("\r\n", "\n")
+    crlf = lf.replace("\n", "\r\n")
+    assert parse_idx(crlf) == parse_idx(lf)
+    entries = parse_idx(crlf)
+    assert entries[-1].level.endswith("m above mean sea level")  # no trailing "\r"
+    assert all(not e.forecast.endswith("\r") for e in entries)
+    level = 10363 if name.startswith("dafs_gtg") else 3048
+    assert any(e.level == f"{level} m above mean sea level" for e in entries)

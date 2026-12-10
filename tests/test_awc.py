@@ -1,0 +1,385 @@
+"""AWC Data API client: normalisation, cache TTL, rate guard, FL filter, API endpoints (offline).
+
+Fixtures ``tests/fixtures/awc_*_sample.json`` were recorded once on 2026-12-10 (~20:47 UTC) from
+https://aviationweather.gov/api/data/{pirep,airsigmet,isigmet,gairmet}?format=json
+(pirep with bbox=20,-130,55,-60&age=2) and trimmed to a handful of records each. No live network here:
+every upstream call goes through ``httpx.MockTransport``.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from wogm import app as app_module
+from wogm import awc
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def load(name: str) -> list[dict]:
+    return json.loads((FIXTURES / f"awc_{name}_sample.json").read_text(encoding="utf-8"))
+
+
+class FakeClock:
+    def __init__(self, t: float = 1000.0) -> None:
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+class Upstream:
+    """MockTransport handler serving the fixtures and recording requests."""
+
+    def __init__(self, status: int = 200) -> None:
+        self.requests: list[httpx.Request] = []
+        self.status = status
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if self.status != 200:
+            return httpx.Response(self.status, json={"status": "error"})
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "pirep" and "bbox" not in request.url.params:
+            return httpx.Response(400, json={"status": "error", "error": "Must specify bounding box"})
+        return httpx.Response(200, json=load(endpoint))
+
+
+@pytest.fixture
+def upstream(monkeypatch):
+    up = Upstream()
+    clock = FakeClock()
+    c = awc.AwcClient(clock=clock, transport=httpx.MockTransport(up))
+    monkeypatch.setattr(awc, "client", c)
+    up.clock = clock  # type: ignore[attr-defined]
+    up.client = c  # type: ignore[attr-defined]
+    return up
+
+
+# ---------------------------------------------------------------- normalisation
+
+
+def test_pirep_normalisation():
+    fc = awc.to_feature_collection("pirep", load("pirep"))
+    assert fc["type"] == "FeatureCollection"
+    assert fc["metadata"]["count"] == fc["metadata"]["upstream_count"] == 11
+    assert fc["metadata"]["truncated"] is False
+    feats = fc["features"]
+    first = feats[0]
+    assert first["geometry"] == {"type": "Point", "coordinates": [-92.1569, 41.2314]}  # GeoJSON lon, lat
+    p = first["properties"]
+    assert (p["report_type"], p["fl"], p["aircraft"], p["turb_intensity"]) == ("PIREP", 450, "GA6C", "NEG")
+    assert (p["hazard"], p["severity"], p["turb_category"], p["ice_intensity"]) == (
+        "none",
+        "none",
+        "none",
+        None,
+    )
+    assert p["obs_time"] == "2026-12-10T20:43:00Z"
+    assert p["raw"].startswith("IOW UA /OV IOW230030")
+
+    by_raw = {f["properties"]["raw"][:40]: f["properties"] for f in feats}
+    sev = next(v for k, v in by_raw.items() if "TB SEV 170" in v["raw"])
+    assert (sev["report_type"], sev["hazard"], sev["severity"], sev["turb_base"]) == (
+        "Urgent PIREP",
+        "turb",
+        "severe",
+        170,
+    )
+    # LGT-MOD and MOD-SEV ranges take the upper category
+    assert any(v["turb_intensity"] == "LGT-MOD" and v["severity"] == "moderate" for v in by_raw.values())
+    assert any(v["turb_intensity"] == "MOD-SEV" and v["severity"] == "severe" for v in by_raw.values())
+    # icing more severe than turbulence (TB NEG / IC MOD RIME 100-070) -> ice symbol
+    bwg = next(v for v in by_raw.values() if v["raw"].startswith("BWG"))
+    assert (bwg["hazard"], bwg["severity"], bwg["ice_type"], bwg["ice_base"], bwg["ice_top"]) == (
+        "ice",
+        "moderate",
+        "RIME",
+        70,
+        100,
+    )
+    trace = next(v for v in by_raw.values() if v["ice_intensity"] == "TRC")
+    assert (trace["hazard"], trace["severity"]) == ("ice", "light")
+    # AIREP with neither turbulence nor icing
+    other = next(v for v in by_raw.values() if v["raw"].startswith("ARP UAL1817"))
+    assert (other["report_type"], other["hazard"], other["turb_type"]) == ("AIREP", "other", None)
+
+
+def test_categories():
+    assert awc.turb_category("SMTH-LGT") == "light"
+    assert awc.turb_category("SEV-EXTM") == "severe"
+    assert awc.turb_category("") is None
+    assert awc.ice_category("HVY") == "severe"
+    assert awc.ice_category("TRC-LGT") == "light"
+    assert awc.ice_category(None) is None
+
+
+def test_pirep_without_position_is_skipped():
+    recs = load("pirep")[:2]
+    recs[0] = {**recs[0], "lat": None}
+    fc = awc.to_feature_collection("pirep", recs)
+    assert fc["metadata"] == {**fc["metadata"], "upstream_count": 2, "count": 1}
+
+
+def test_truncation_flag():
+    rec = load("pirep")[0]
+    fc = awc.to_feature_collection("pirep", [rec] * awc.MAX_RESULTS)
+    assert fc["metadata"]["truncated"] is True
+    assert awc.to_feature_collection("pirep", [rec] * 399)["metadata"]["truncated"] is False
+
+
+def test_airsigmet_normalisation():
+    fc = awc.to_feature_collection("airsigmet", load("airsigmet"))
+    assert len(fc["features"]) == 2
+    f = fc["features"][0]
+    assert f["geometry"]["type"] == "Polygon"
+    ring = f["geometry"]["coordinates"][0]
+    assert ring[0] == ring[-1] == [-109.77, 49.039]
+    p = f["properties"]
+    assert (p["kind"], p["product"], p["id"], p["hazard"]) == ("sigmet", "SIGMET", "KKCI YANKEE 5", "TURB")
+    assert (p["base_fl"], p["top_fl"]) == (320, 430)
+    assert (p["valid_from"], p["valid_to"]) == ("2026-12-10T20:39:00Z", "2026-12-11T00:39:00Z")
+    assert "SEV TURB BTN FL320 AND FL430" in p["raw"]
+    # "BLW 150": no base, top FL150
+    assert (fc["features"][1]["properties"]["base_fl"], fc["features"][1]["properties"]["top_fl"]) == (
+        None,
+        150,
+    )
+
+
+def test_isigmet_normalisation():
+    fc = awc.to_feature_collection("isigmet", load("isigmet"))
+    kinds = [f["geometry"]["type"] for f in fc["features"]]
+    assert kinds == ["Polygon", "MultiPolygon", "Polygon"]
+    va = fc["features"][0]["properties"]
+    assert (va["hazard"], va["base_fl"], va["top_fl"], va["fir"]) == ("VA", 0, 150, "WAAF UJUNG PANDANG")
+    multi = fc["features"][1]
+    assert len(multi["geometry"]["coordinates"]) == 2
+    assert all(r[0][0] == r[0][-1] for r in multi["geometry"]["coordinates"])  # every ring closed
+    assert multi["properties"]["top_fl"] == 390
+
+
+def test_gairmet_normalisation():
+    fc = awc.to_feature_collection("gairmet", load("gairmet"))
+    by = [(f["geometry"]["type"], f["properties"]["hazard"]) for f in fc["features"]]
+    assert by == [
+        ("Polygon", "ICE"),
+        ("Polygon", "TURB-HI"),
+        ("LineString", "FZLVL"),
+        ("LineString", "FZLVL"),  # geometryType AREA but geom LINE -> line
+        ("Polygon", "IFR"),
+    ]
+    ice = fc["features"][0]["properties"]
+    assert (ice["product"], ice["severity"], ice["base"], ice["base_fl"], ice["top_fl"]) == (
+        "ZULU",
+        "MOD",
+        "FZL",
+        None,
+        170,
+    )
+    assert isinstance(fc["features"][0]["geometry"]["coordinates"][0][0][0], float)  # strings -> floats
+    turb = fc["features"][1]["properties"]
+    assert (turb["base_fl"], turb["top_fl"], turb["valid_time"]) == (160, 300, "2026-12-10T21:00:00.000Z")
+
+
+def test_geometry_edge_cases():
+    assert awc._geometry([]) is None
+    assert awc._geometry(None) is None
+    assert awc._geometry([{"lat": 1, "lon": 2}]) == {"type": "Point", "coordinates": [2.0, 1.0]}
+    two = awc._geometry([{"lat": 1, "lon": 2}, {"lat": 3, "lon": 4}])
+    assert two["type"] == "LineString"
+    open_ring = awc._geometry(
+        [{"lat": 0, "lon": 0}, {"lat": 0, "lon": 1}, {"lat": 1, "lon": 1}, {"lat": 1, "lon": 0}]
+    )
+    assert open_ring["type"] == "Polygon" and open_ring["coordinates"][0][-1] == [0.0, 0.0]
+
+
+# ---------------------------------------------------------------- FL filter
+
+
+def test_fl_filter():
+    fc = awc.to_feature_collection("pirep", load("pirep"))
+    out = awc.filter_fl(fc, 340)
+    fls = sorted(f["properties"]["fl"] for f in out["features"])
+    assert fls == [339, 350]  # within ±2000 ft of FL340 (FL320-FL360); FL380 and FL450 are out
+    assert out["metadata"]["fl_filter"] == {"fl": 340, "tolerance_ft": 2000}
+    assert out["metadata"]["count"] == 2
+    assert fc["metadata"]["count"] == 11  # the input is not modified
+
+
+def test_fl_filter_uses_reported_layer():
+    # flight level outside the window, but the reported icing layer (070-100) overlaps FL090 ± 20
+    props = {"fl": 150, "ice_base": 70, "ice_top": 100, "turb_base": None, "turb_top": None}
+    assert awc.overlaps_fl(props, 90)
+    assert awc.overlaps_fl(props, 170)  # FL150-FL190 contains the flight level 150
+    assert not awc.overlaps_fl(props, 200)  # FL180-FL220: neither the flight level nor the layer
+    assert not awc.overlaps_fl({"fl": None}, 340)
+    assert awc.overlaps_fl({"fl": None, "turb_base": 170, "turb_top": None}, 180)
+
+
+def test_fl_filter_none_is_identity():
+    fc = awc.to_feature_collection("pirep", load("pirep"))
+    assert awc.filter_fl(fc, None) is fc
+
+
+def test_parse_fl_and_bbox():
+    assert awc.parse_fl("FL340") == 340
+    assert awc.parse_fl("fl050") == 50
+    assert awc.parse_fl(" 100 ") == 100
+    assert awc.parse_fl(None) is None and awc.parse_fl("") is None
+    for bad in ("FLxyz", "-10", "999"):
+        with pytest.raises(ValueError):
+            awc.parse_fl(bad)
+    assert awc.parse_bbox(None) == awc.CONUS_BBOX
+    assert awc.parse_bbox("20.5,-129.2,54.1,-60.9") == (20.0, -130.0, 55.0, -60.0)  # rounded outward
+    for bad in ("1,2,3", "50,0,40,10", "0,10,10,0", "a,b,c,d", "0,-200,10,0", "nan,0,1,1"):
+        with pytest.raises(ValueError):
+            awc.parse_bbox(bad)
+
+
+# ---------------------------------------------------------------- cache, TTL, guard
+
+
+def test_cache_ttl(upstream):
+    a = awc.pireps(awc.CONUS_BBOX, 2)
+    b = awc.pireps(awc.CONUS_BBOX, 2)
+    assert len(upstream.requests) == 1  # second call within the TTL is served from the cache
+    assert a["metadata"]["cached"] is False and b["metadata"]["cached"] is True
+    assert a["features"] == b["features"]
+    upstream.clock.t += awc.TTL_S - 1
+    awc.pireps(awc.CONUS_BBOX, 2)
+    assert len(upstream.requests) == 1
+    upstream.clock.t += 2  # TTL expired
+    c = awc.pireps(awc.CONUS_BBOX, 2)
+    assert len(upstream.requests) == 2
+    assert c["metadata"]["cached"] is False
+
+
+def test_cache_key_includes_params(upstream):
+    awc.pireps(awc.CONUS_BBOX, 2)
+    awc.pireps(awc.CONUS_BBOX, 1)
+    awc.pireps((30.0, -110.0, 40.0, -100.0), 1)
+    assert len(upstream.requests) == 3
+    awc.advisories("sigmet")
+    awc.advisories("sigmet")
+    assert len(upstream.requests) == 4
+
+
+def test_upstream_request_shape(upstream):
+    awc.pireps(awc.CONUS_BBOX, 2)
+    req = upstream.requests[0]
+    assert str(req.url).startswith("https://aviationweather.gov/api/data/pirep?")
+    assert dict(req.url.params) == {"bbox": "20,-130,55,-60", "age": "2", "format": "json"}
+    ua = req.headers["user-agent"]
+    assert ua == awc.USER_AGENT and "@" not in ua  # generic, no personal data
+    for kind, endpoint in (("sigmet", "airsigmet"), ("isigmet", "isigmet"), ("gairmet", "gairmet")):
+        awc.advisories(kind)
+        assert upstream.requests[-1].url.path == f"/api/data/{endpoint}"
+
+
+def test_stale_copy_on_upstream_error(upstream):
+    awc.advisories("isigmet")
+    upstream.status = 500
+    upstream.clock.t += awc.TTL_S + 1
+    fc = awc.advisories("isigmet")
+    assert len(upstream.requests) == 2
+    assert fc["metadata"]["stale"] is True and len(fc["features"]) == 3
+    upstream.clock.t += awc.STALE_MAX_S
+    with pytest.raises(awc.AwcError):
+        awc.advisories("isigmet")
+
+
+def test_error_without_cache(upstream):
+    upstream.status = 429
+    with pytest.raises(awc.AwcError, match="429"):
+        awc.advisories("gairmet")
+
+
+def test_204_is_empty(monkeypatch):
+    c = awc.AwcClient(clock=FakeClock(), transport=httpx.MockTransport(lambda r: httpx.Response(204)))
+    monkeypatch.setattr(awc, "client", c)
+    fc = awc.advisories("sigmet")
+    assert fc["features"] == [] and fc["metadata"]["count"] == 0
+
+
+def test_rate_guard(upstream, monkeypatch):
+    monkeypatch.setattr(awc, "MAX_UPSTREAM_PER_MIN", 2)
+    awc.pireps(awc.CONUS_BBOX, 1)
+    awc.pireps(awc.CONUS_BBOX, 2)
+    with pytest.raises(awc.AwcRateLimited):
+        awc.pireps(awc.CONUS_BBOX, 3)
+    assert len(upstream.requests) == 2
+    upstream.clock.t += 61  # window slides
+    awc.pireps(awc.CONUS_BBOX, 3)
+    assert len(upstream.requests) == 3
+
+
+def test_concurrent_requests_collapse(upstream):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(lambda _: awc.advisories("gairmet"), range(8)))
+    assert len(upstream.requests) == 1
+    assert all(r["features"] == results[0]["features"] for r in results)
+
+
+# ---------------------------------------------------------------- HTTP API
+
+
+@pytest.fixture
+def api(upstream):
+    return TestClient(app_module.app)
+
+
+def test_api_pireps(api, upstream):
+    r = api.get("/api/pireps", params={"bbox": "20,-130,55,-60", "age": 2})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["type"] == "FeatureCollection"
+    assert len(body["features"]) == 11
+    assert body["metadata"]["bbox"] == [20.0, -130.0, 55.0, -60.0]
+    assert body["metadata"]["age_h"] == 2
+    r2 = api.get("/api/pireps")  # defaults: CONUS bbox, 2 h -> same cache entry
+    assert r2.json()["metadata"]["cached"] is True
+    assert len(upstream.requests) == 1
+
+
+def test_api_pireps_fl_filter(api, upstream):
+    body = api.get("/api/pireps", params={"fl": "FL340"}).json()
+    assert body["metadata"]["count"] == 2
+    assert api.get("/api/pireps").json()["metadata"]["count"] == 11  # filter does not touch the cache
+    assert len(upstream.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"bbox": "1,2,3"}, {"age": 0}, {"age": 7}, {"fl": "FLabc"}, {"bbox": "60,0,50,10"}],
+)
+def test_api_pireps_bad_params(api, params, upstream):
+    assert api.get("/api/pireps", params=params).status_code in (400, 422)
+    assert upstream.requests == []
+
+
+@pytest.mark.parametrize("kind,count", [("sigmet", 2), ("isigmet", 3), ("gairmet", 5)])
+def test_api_advisories(api, kind, count):
+    body = api.get("/api/advisories", params={"type": kind}).json()
+    assert body["type"] == "FeatureCollection"
+    assert body["metadata"]["count"] == count
+    assert body["metadata"]["type"] == kind
+
+
+def test_api_advisories_bad_type(api, upstream):
+    assert api.get("/api/advisories", params={"type": "metar"}).status_code == 400
+    assert upstream.requests == []
+
+
+def test_api_upstream_errors(api, upstream, monkeypatch):
+    upstream.status = 503
+    assert api.get("/api/advisories", params={"type": "sigmet"}).status_code == 502
+    monkeypatch.setattr(awc, "MAX_UPSTREAM_PER_MIN", 0)
+    assert api.get("/api/advisories", params={"type": "isigmet"}).status_code == 503

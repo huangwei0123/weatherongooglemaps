@@ -153,3 +153,91 @@ html, body {
   margin: 0 0 2px;
   line-height: 14px;
 }
+
+/* AWC overlay toggles (PIREPs, SIGMET, G-AIRMET) */
+#overlays {
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  margin: 2px 0 0;
+  padding: 4px 8px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+#overlays legend {
+  padding: 0 4px;
+  color: #333;
+}
+
+#overlays label {
+  min-width: 0;
+}
+
+#overlays label.sub {
+  margin-left: 1.6em;
+  font-size: 12px;
+}
+
+#overlays label.sub.disabled {
+  color: #999;
+}
+
+#overlay-status {
+  color: #555;
+  font-size: 12px;
+}
+
+#pirep-key {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+
+#pirep-key img {
+  width: 16px;
+  height: 16px;
+  vertical-align: middle;
+}
+
+#pirep-key .key-note {
+  color: #555;
+}
+
+/* popups for PIREPs and advisories (Leaflet popup and Google InfoWindow) */
+.wx-popup {
+  font-size: 12px;
+  max-width: 340px;
+}
+
+.wx-popup h4 {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.wx-popup dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 1px 8px;
+  margin: 0 0 4px;
+}
+
+.wx-popup dt {
+  color: #555;
+}
+
+.wx-popup dd {
+  margin: 0;
+}
+
+.wx-popup pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: #f5f5f5;
+  padding: 4px;
+  margin: 0;
+  max-height: 12em;
+  overflow: auto;
+  font-size: 11px;
+}

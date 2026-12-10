@@ -1,7 +1,10 @@
 // wogm front-end: weather tile overlays on a Leaflet/OSM map (default) or Google Maps (optional).
 // Controls (layer, level, forecast-hour slider, opacity, legend) are driven by /api/layers, so any
 // layer the server lists (GFS 3-hourly, DAFS hourly GTG/IFI, ...) works without front-end changes.
-// URL parameters: ?layer=gtg_edr&fhr=3&level=FL340
+// AWC PIREP / SIGMET / G-AIRMET overlays (overlays.js) can be toggled on top of any tile layer.
+// URL parameters: ?layer=gtg_edr&fhr=3&level=FL340&overlays=pireps,sigmet&flfilter=1
+
+import { AWC_ATTRIBUTION, advisoryStyle, featureDetails, initOverlays, pirepIcon, pirepRank } from "./overlays.js";
 
 const MAX_ZOOM = 7; // the server renders z0-z7
 const DEFAULT_OPACITY = 0.6;
@@ -20,6 +23,8 @@ const state = { layers: [], layer: null, run: "latest", fhrIndex: 0, level: null
 const runs = new Map();
 // Map adapter set by startLeaflet / startGoogle: { refresh(), setOpacity(o), setAttribution(html) }.
 let overlay = null;
+// AWC overlay controller (initOverlays), created once the map is ready.
+let overlays = null;
 
 function showMessage(text) {
   const el = $("message");
@@ -105,6 +110,7 @@ function syncUrl() {
   p.set("fhr", String(currentFhr()));
   if (state.level) p.set("level", state.level);
   else p.delete("level");
+  overlays?.urlParams(p);
   history.replaceState(null, "", `${location.pathname}?${p}`);
 }
 
@@ -219,6 +225,7 @@ function setupControls() {
   sel.addEventListener("change", () => {
     state.level = sel.value;
     selectionChanged();
+    overlays?.levelChanged();
   });
 
   const op = $("opacity");
@@ -299,6 +306,7 @@ async function applyLayer(layer, want = {}) {
   renderLegend(layer);
   overlay?.setAttribution(attributionFor(layer));
   overlay?.refresh();
+  overlays?.levelChanged();
 }
 
 // Resolve layer / level / fhr from /api/layers, /api/runs/latest and the URL parameters.
@@ -366,7 +374,44 @@ async function startLeaflet() {
   // The weather attribution follows the selected layer's source (GFS or DAFS).
   let attribution = attributionFor(state.layer);
   map.attributionControl.addAttribution(attribution);
+  // AWC overlays: one L.geoJSON layer per overlay id; PIREP symbols above the advisory polygons.
+  const geo = new Map();
+  const pirepMarker = (p, latlng) => {
+    const icon = pirepIcon(p);
+    if (!icon) {
+      return L.circleMarker(latlng, {
+        pane: "markerPane",
+        radius: 3,
+        color: "#424242",
+        weight: 1,
+        fillColor: "#9e9e9e",
+        fillOpacity: 0.9,
+      });
+    }
+    return L.marker(latlng, {
+      icon: L.icon({ iconUrl: icon, iconSize: [22, 22], iconAnchor: [11, 11], popupAnchor: [0, -10] }),
+      zIndexOffset: pirepRank(p) * 1000, // severe on top
+      keyboard: false,
+    });
+  };
+  const setFeatures = (id, fc) => {
+    geo.get(id)?.remove();
+    const lyr = L.geoJSON(fc, {
+      attribution: AWC_ATTRIBUTION,
+      style: (f) => advisoryStyle(f.properties, /LineString/.test(f.geometry.type)),
+      pointToLayer: (f, latlng) => pirepMarker(f.properties, latlng),
+      onEachFeature: (f, l) => l.bindPopup(() => featureDetails(f.properties), { maxWidth: 360 }),
+    }).addTo(map);
+    if (id !== "pireps") lyr.bringToBack(); // polygons below PIREP dots
+    geo.set(id, lyr);
+  };
+  const clearFeatures = (id) => {
+    geo.get(id)?.remove();
+    geo.delete(id);
+  };
   overlay = {
+    setFeatures,
+    clearFeatures,
     refresh: () => layer.setUrl(url()),
     setOpacity: (o) => layer.setOpacity(o),
     setAttribution: (html) => {
@@ -382,7 +427,7 @@ async function startLeaflet() {
 // z0-z7 (maxZoom) and is hidden above z7; a notice says so. See README "Google Maps".
 async function startGoogle() {
   installMapsLoader({ key: config.MAPS_API_KEY, v: "weekly" });
-  const { Map, ImageMapType } = await google.maps.importLibrary("maps");
+  const { Map, ImageMapType, InfoWindow, Data } = await google.maps.importLibrary("maps");
   const view = initialView(state.layer);
   const mapOptions = {
     center: { lat: view.lat, lng: view.lng },
@@ -417,7 +462,69 @@ async function startGoogle() {
     });
   let current = makeOverlay();
   map.overlayMapTypes.push(current);
+
+  // AWC overlays: one google.maps.Data layer per overlay id, details in a shared InfoWindow.
+  // (UNVERIFIED: no Maps key was available during development.)
+  const info = new InfoWindow();
+  const datas = new Map();
+  const googleStyle = (f) => {
+    const p = {};
+    f.forEachProperty((v, k) => (p[k] = v));
+    const type = f.getGeometry()?.getType() ?? "";
+    if (type === "Point") {
+      const icon = pirepIcon(p);
+      return icon
+        ? {
+            icon: { url: icon, scaledSize: new google.maps.Size(22, 22), anchor: new google.maps.Point(11, 11) },
+            zIndex: 10 + pirepRank(p),
+          }
+        : {
+            icon: {
+              path: google.maps.SymbolPath.CIRCLE,
+              scale: 3,
+              fillColor: "#9e9e9e",
+              fillOpacity: 0.9,
+              strokeColor: "#424242",
+              strokeWeight: 1,
+            },
+            zIndex: 5,
+          };
+    }
+    const s = advisoryStyle(p, /LineString/.test(type));
+    return {
+      strokeColor: s.color,
+      strokeWeight: s.weight,
+      strokeOpacity: s.opacity,
+      fillColor: s.fillColor,
+      fillOpacity: s.fillOpacity,
+      zIndex: 1,
+    };
+  };
+  const setFeatures = (id, fc) => {
+    datas.get(id)?.setMap(null);
+    const d = new Data({ map });
+    d.addGeoJson(fc);
+    d.setStyle(googleStyle);
+    d.addListener("click", (e) => {
+      const p = {};
+      e.feature.forEachProperty((v, k) => (p[k] = v));
+      info.setContent(featureDetails(p));
+      info.setPosition(e.latLng);
+      info.open({ map });
+    });
+    datas.set(id, d);
+    attribution.innerHTML = `${weatherAttribution} | ${AWC_ATTRIBUTION}`;
+  };
+  const clearFeatures = (id) => {
+    datas.get(id)?.setMap(null);
+    datas.delete(id);
+    if (!datas.size) attribution.innerHTML = weatherAttribution;
+  };
+  let weatherAttribution = attributionFor(state.layer);
+
   overlay = {
+    setFeatures,
+    clearFeatures,
     // ImageMapType caches tiles per instance, so a new selection needs a new instance.
     refresh: () => {
       current = makeOverlay();
@@ -425,7 +532,8 @@ async function startGoogle() {
     },
     setOpacity: (o) => current.setOpacity(o),
     setAttribution: (html) => {
-      attribution.innerHTML = html;
+      weatherAttribution = html;
+      attribution.innerHTML = datas.size ? `${html} | ${AWC_ATTRIBUTION}` : html;
     },
   };
 
@@ -444,6 +552,12 @@ async function main() {
   await initState();
   if (provider === "leaflet") await startLeaflet();
   else await startGoogle();
+  overlays = initOverlays({
+    adapter: overlay,
+    getLevel: () => state.level,
+    params: new URLSearchParams(location.search),
+    onChange: syncUrl,
+  });
 }
 
 main().catch((err) => {

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <!-- wogm self-made PIREP symbol: turbulence, severe (3 carets). MIT licence. -->
+  <title>Turbulence PIREP: severe</title>
+  <circle cx="12" cy="12" r="11" fill="#fff" fill-opacity="0.9" stroke="#c62828" stroke-width="1.5"/>
+  <g fill="none" stroke="#c62828" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19.5 L12 12.5 L19 19.5"/><path d="M5 15.5 L12 8.5 L19 15.5"/><path d="M5 11.5 L12 4.5 L19 11.5"/></g>
+</svg>

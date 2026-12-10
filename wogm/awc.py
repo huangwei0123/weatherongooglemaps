@@ -1,0 +1,489 @@
+"""NOAA Aviation Weather Center (AWC) Data API client: PIREPs, SIGMETs and G-AIRMETs as GeoJSON.
+
+Endpoints (verified 2026-12-10, ``format=json``):
+
+- ``/api/data/pirep``: needs ``bbox=minLat,minLon,maxLat,maxLon`` (or stations); ``age`` in hours.
+  At most 400 reports are returned (newest first), so a busy CONUS window is truncated.
+- ``/api/data/airsigmet``: US domestic SIGMETs (incl. convective) / AIRMETs; altitudes in ft.
+- ``/api/data/isigmet``: international SIGMETs (ICAO format); ``coords`` is a ring, or a list
+  of rings when ``geom == "AREAS"``.
+- ``/api/data/gairmet``: CONUS G-AIRMETs (SIERRA / TANGO / ZULU); lat/lon come as strings;
+  base/top in hundreds of feet as strings (``"FZL"`` and ``"SFC"`` occur).
+
+AWC asks clients to send a descriptive User-Agent, keep requests small and infrequent (limit
+100 requests/min) and cache. Every upstream response is cached per (endpoint, params) for
+``TTL_S`` seconds, a global sliding-window guard keeps us far below the AWC limit, and a stale
+copy (up to ``STALE_MAX_S``) is served when AWC is unreachable.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+
+log = logging.getLogger("wogm.awc")
+
+BASE_URL = "https://aviationweather.gov/api/data"
+USER_AGENT = "wogm/0.1 (aviation weather tile viewer)"  # generic; never put personal data here
+TIMEOUT = httpx.Timeout(10.0)
+TTL_S = 300.0  # 5 min per (endpoint, params)
+STALE_MAX_S = 3600.0  # serve a cached copy up to 1 h old when AWC fails
+MAX_UPSTREAM_PER_MIN = 20  # our own guard, well below AWC's 100 requests/min
+MAX_CACHE_ENTRIES = 64
+MAX_RESULTS = 400  # AWC returns at most 400 entries; a full page means "truncated"
+
+ENDPOINTS = {"pirep", "airsigmet", "isigmet", "gairmet"}
+ADVISORY_TYPES = {"sigmet": "airsigmet", "isigmet": "isigmet", "gairmet": "gairmet"}
+
+CONUS_BBOX = (20.0, -130.0, 55.0, -60.0)  # minLat, minLon, maxLat, maxLon (AWC order)
+DEFAULT_AGE_H = 2
+MAX_AGE_H = 6
+FL_TOLERANCE = 20  # hundreds of feet: ±2000 ft
+
+# Intensity words -> category. Ranges such as "LGT-MOD" take the upper bound (hazard display).
+_TURB_CAT = {
+    "NEG": "none", "SMTH": "none", "SMTH-LGT": "light", "LGT": "light", "LGT-MOD": "moderate",
+    "MOD": "moderate", "MOD-SEV": "severe", "SEV": "severe", "SEV-EXTM": "severe", "EXTM": "severe",
+}  # fmt: skip
+_ICE_CAT = {
+    "NEG": "none", "TRC": "light", "TRC-LGT": "light", "LGT": "light",
+    "LGT-MOD": "moderate", "MOD": "moderate", "MOD-SEV": "severe", "HVY": "severe", "SEV": "severe",
+}  # fmt: skip
+_RANK = {None: -1, "none": 0, "light": 1, "moderate": 2, "severe": 3}
+
+
+class AwcError(RuntimeError):
+    """AWC could not be reached (or answered an error) and no usable cached copy exists."""
+
+
+class AwcRateLimited(AwcError):
+    """Our own upstream guard refused a request and no cached copy exists."""
+
+
+# ---------------------------------------------------------------- cache + fetch
+
+
+class AwcClient:
+    """Cached, rate-guarded JSON fetcher for the AWC Data API.
+
+    ``clock`` and ``transport`` are injectable for tests (monkeypatched time, httpx.MockTransport).
+    """
+
+    def __init__(
+        self,
+        clock: Callable[[], float] = time.monotonic,
+        transport: httpx.BaseTransport | None = None,
+        ttl_s: float = TTL_S,
+    ) -> None:
+        self.clock = clock
+        self.transport = transport
+        self.ttl_s = ttl_s
+        self.upstream_requests = 0
+        self._cache: dict[tuple, tuple[float, str, Any]] = {}  # key -> (clock time, UTC ISO, data)
+        self._recent: deque[float] = deque()
+        self._lock = threading.Lock()  # guards the dicts
+        self._fetch_locks: dict[str, threading.Lock] = {e: threading.Lock() for e in ENDPOINTS}
+
+    def clear(self) -> None:
+        with self._lock:
+            self._cache.clear()
+            self._recent.clear()
+
+    def _client(self) -> httpx.Client:
+        return httpx.Client(
+            timeout=TIMEOUT,
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+            follow_redirects=True,
+            transport=self.transport,
+        )
+
+    def _allow_upstream(self, now: float) -> bool:
+        while self._recent and now - self._recent[0] >= 60.0:
+            self._recent.popleft()
+        return len(self._recent) < MAX_UPSTREAM_PER_MIN
+
+    def get(self, endpoint: str, params: dict[str, str]) -> tuple[Any, dict]:
+        """Return ``(data, info)``; info has ``cached``, ``stale``, ``age_s`` and ``fetched_at``."""
+        if endpoint not in ENDPOINTS:
+            raise ValueError(f"unknown AWC endpoint {endpoint!r}")
+        params = {**params, "format": "json"}
+        key = (endpoint, tuple(sorted(params.items())))
+        # one upstream request at a time per endpoint, so concurrent misses for a key collapse to one
+        with self._fetch_locks[endpoint]:
+            now = self.clock()
+            with self._lock:
+                hit = self._cache.get(key)
+                if hit is not None and now - hit[0] < self.ttl_s:
+                    log.info("AWC cache hit %s %s (age %.0f s)", endpoint, _qs(params), now - hit[0])
+                    return hit[2], _info(hit, now, cached=True, stale=False)
+                allowed = self._allow_upstream(now)
+                if allowed:
+                    self._recent.append(now)
+            if not allowed:
+                return self._stale(key, now, endpoint, AwcRateLimited("upstream request budget exhausted"))
+            try:
+                data = self._fetch(endpoint, params)
+            except AwcError as exc:
+                return self._stale(key, now, endpoint, exc)
+            entry = (now, _utc_now(), data)
+            with self._lock:
+                self._cache[key] = entry
+                while len(self._cache) > MAX_CACHE_ENTRIES:  # drop the oldest entry
+                    oldest = min(self._cache, key=lambda k: self._cache[k][0])
+                    self._cache.pop(oldest)
+            return data, _info(entry, now, cached=False, stale=False)
+
+    def _stale(self, key: tuple, now: float, endpoint: str, exc: AwcError) -> tuple[Any, dict]:
+        with self._lock:
+            hit = self._cache.get(key)
+        if hit is not None and now - hit[0] < STALE_MAX_S:
+            log.warning("AWC %s: %s; serving cached copy (age %.0f s)", endpoint, exc, now - hit[0])
+            return hit[2], _info(hit, now, cached=True, stale=True)
+        raise exc
+
+    def _fetch(self, endpoint: str, params: dict[str, str]) -> Any:
+        url = f"{BASE_URL}/{endpoint}"
+        self.upstream_requests += 1
+        log.info("AWC upstream GET %s?%s", url, _qs(params))
+        try:
+            with self._client() as client:
+                r = client.get(url, params=params)
+        except httpx.HTTPError as exc:
+            raise AwcError(f"AWC {endpoint} request failed: {exc}") from exc
+        if r.status_code == 204:  # valid request, no data
+            return []
+        if r.status_code != 200:
+            raise AwcError(f"AWC {endpoint} answered HTTP {r.status_code}: {r.text[:200]}")
+        try:
+            data = r.json()
+        except ValueError as exc:
+            raise AwcError(f"AWC {endpoint} returned invalid JSON") from exc
+        if not isinstance(data, list):
+            raise AwcError(f"AWC {endpoint} returned an unexpected payload: {str(data)[:200]}")
+        return data
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _info(entry: tuple[float, str, Any], now: float, cached: bool, stale: bool) -> dict:
+    return {"cached": cached, "stale": stale, "age_s": round(now - entry[0]), "fetched_at": entry[1]}
+
+
+def _qs(params: dict[str, str]) -> str:
+    return "&".join(f"{k}={v}" for k, v in sorted(params.items()))
+
+
+client = AwcClient()
+
+
+# ---------------------------------------------------------------- parameter helpers
+
+
+def parse_bbox(text: str | None) -> tuple[float, float, float, float]:
+    """``"minLat,minLon,maxLat,maxLon"`` -> tuple, rounded outward to whole degrees (better cache reuse)."""
+    if not text:
+        return CONUS_BBOX
+    try:
+        lat0, lon0, lat1, lon1 = (float(v) for v in text.split(","))
+    except ValueError as exc:
+        raise ValueError("bbox must be minLat,minLon,maxLat,maxLon") from exc
+    if not all(math.isfinite(v) for v in (lat0, lon0, lat1, lon1)):
+        raise ValueError("bbox values must be finite numbers")
+    if not (-90 <= lat0 < lat1 <= 90) or not (-180 <= lon0 < lon1 <= 180):
+        raise ValueError("bbox must satisfy -90 <= minLat < maxLat <= 90 and -180 <= minLon < maxLon <= 180")
+    return (
+        float(math.floor(lat0)),
+        float(math.floor(lon0)),
+        float(math.ceil(lat1)),
+        float(math.ceil(lon1)),
+    )
+
+
+def bbox_param(bbox: tuple[float, float, float, float]) -> str:
+    return ",".join(f"{v:g}" for v in bbox)
+
+
+def parse_fl(value: str | int | None) -> int | None:
+    """``"FL340"``, ``"340"`` or ``340`` -> 340 (hundreds of feet); ``None``/``""`` -> None."""
+    if value is None or value == "":
+        return None
+    s = str(value).strip().upper().removeprefix("FL")
+    if not s.isdigit() or not (0 <= int(s) <= 600):
+        raise ValueError(f"invalid flight level {value!r}")
+    return int(s)
+
+
+# ---------------------------------------------------------------- normalisation
+
+
+def _iso(epoch: Any) -> str | None:
+    if epoch is None or epoch == "":
+        return None
+    if isinstance(epoch, str):
+        return epoch
+    return datetime.fromtimestamp(int(epoch), UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _num(v: Any) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _fl_from_feet(v: Any) -> int | None:
+    f = _num(v)
+    return None if f is None else int(round(f / 100.0))
+
+
+def _fl_from_hundreds(v: Any) -> int | None:
+    """G-AIRMET ``"160"`` -> 160; ``"SFC"`` -> 0; ``"FZL"`` / None -> None."""
+    if v is None:
+        return None
+    s = str(v).strip().upper()
+    if s == "SFC":
+        return 0
+    return int(s) if s.isdigit() else None
+
+
+def _blank(v: Any) -> Any:
+    return None if v == "" else v
+
+
+def turb_category(intensity: str | None) -> str | None:
+    if not intensity:
+        return None
+    return _TURB_CAT.get(intensity.upper(), "light" if "LGT" in intensity.upper() else None)
+
+
+def ice_category(intensity: str | None) -> str | None:
+    if not intensity:
+        return None
+    return _ICE_CAT.get(intensity.upper(), "light" if "LGT" in intensity.upper() else None)
+
+
+def _pirep_hazard(turb: str | None, ice: str | None) -> tuple[str, str]:
+    """Primary hazard for the map symbol: the more severe of turbulence and icing (tie -> turbulence)."""
+    if _RANK[turb] <= 0 and _RANK[ice] <= 0:
+        return "none" if (turb == "none" or ice == "none") else "other", "none"
+    if _RANK[ice] > _RANK[turb]:
+        return "ice", ice or "none"
+    return "turb", turb or "none"
+
+
+def pirep_feature(rep: dict) -> dict | None:
+    lat, lon = _num(rep.get("lat")), _num(rep.get("lon"))
+    if lat is None or lon is None:
+        return None
+    tb_int, ic_int = _blank(rep.get("tbInt1")), _blank(rep.get("icgInt1"))
+    turb, ice = turb_category(tb_int), ice_category(ic_int)
+    hazard, severity = _pirep_hazard(turb, ice)
+    fl = rep.get("fltLvl")
+    props = {
+        "kind": "pirep",
+        "report_type": rep.get("pirepType") or "PIREP",
+        "obs_time": _iso(rep.get("obsTime")),
+        "fl": int(fl) if isinstance(fl, int | float) else None,
+        "fl_type": _blank(rep.get("fltLvlType")),
+        "aircraft": _blank(rep.get("acType")),
+        "turb_intensity": tb_int,
+        "turb_type": _blank(rep.get("tbType1")),
+        "turb_freq": _blank(rep.get("tbFreq1")),
+        "turb_base": rep.get("tbBas1"),
+        "turb_top": rep.get("tbTop1"),
+        "turb_category": turb,
+        "ice_intensity": ic_int,
+        "ice_type": _blank(rep.get("icgType1")),
+        "ice_base": rep.get("icgBas1"),
+        "ice_top": rep.get("icgTop1"),
+        "ice_category": ice,
+        "hazard": hazard,
+        "severity": severity,
+        "temp_c": rep.get("temp"),
+        "wind_dir": rep.get("wdir"),
+        "wind_kt": rep.get("wspd"),
+        "raw": rep.get("rawOb", ""),
+    }
+    return {"type": "Feature", "geometry": {"type": "Point", "coordinates": [lon, lat]}, "properties": props}
+
+
+def _ring(points: list) -> list[list[float]]:
+    out: list[list[float]] = []
+    for p in points:
+        lat, lon = _num(p.get("lat")), _num(p.get("lon"))
+        if lat is not None and lon is not None:
+            out.append([lon, lat])
+    return out
+
+
+def _geometry(coords: Any, line: bool = False) -> dict | None:
+    """AWC coords (ring, or list of rings) -> GeoJSON Polygon / MultiPolygon / LineString / Point."""
+    if not isinstance(coords, list) or not coords:
+        return None
+    if isinstance(coords[0], list):  # "AREAS": several rings
+        polys = [g for g in (_geometry(c) for c in coords) if g and g["type"] == "Polygon"]
+        if not polys:
+            return None
+        if len(polys) == 1:
+            return polys[0]
+        return {"type": "MultiPolygon", "coordinates": [p["coordinates"] for p in polys]}
+    ring = _ring(coords)
+    if not ring:
+        return None
+    if len(ring) == 1:
+        return {"type": "Point", "coordinates": ring[0]}
+    closed = ring[0] == ring[-1]
+    if line or len(ring) < 3 or (not closed and len(ring) < 4):
+        return {"type": "LineString", "coordinates": ring}
+    if not closed:
+        ring.append(ring[0])
+    return {"type": "Polygon", "coordinates": [ring]}
+
+
+def airsigmet_feature(a: dict) -> dict | None:
+    geom = _geometry(a.get("coords"))
+    if geom is None:
+        return None
+    lows = [v for v in (a.get("altitudeLow1"), a.get("altitudeLow2")) if v is not None]
+    highs = [v for v in (a.get("altitudeHi1"), a.get("altitudeHi2")) if v is not None]
+    props = {
+        "kind": "sigmet",
+        "product": a.get("airSigmetType") or "SIGMET",
+        "id": " ".join(str(v) for v in (a.get("icaoId"), a.get("seriesId")) if v),
+        "hazard": a.get("hazard"),
+        "severity": a.get("severity"),
+        "qualifier": None,
+        "base_fl": _fl_from_feet(min(lows)) if lows else None,
+        "top_fl": _fl_from_feet(max(highs)) if highs else None,
+        "valid_from": _iso(a.get("validTimeFrom")),
+        "valid_to": _iso(a.get("validTimeTo")),
+        "raw": a.get("rawAirSigmet", ""),
+    }
+    return {"type": "Feature", "geometry": geom, "properties": props}
+
+
+def isigmet_feature(s: dict) -> dict | None:
+    geom = _geometry(s.get("coords"))
+    if geom is None:
+        return None
+    props = {
+        "kind": "isigmet",
+        "product": "SIGMET",
+        "id": " ".join(str(v) for v in (s.get("firId"), s.get("seriesId")) if v),
+        "fir": s.get("firName"),
+        "hazard": s.get("hazard"),
+        "severity": None,
+        "qualifier": s.get("qualifier"),
+        "base_fl": _fl_from_feet(s.get("base")),
+        "top_fl": _fl_from_feet(s.get("top")),
+        "valid_from": _iso(s.get("validTimeFrom")),
+        "valid_to": _iso(s.get("validTimeTo")),
+        "raw": s.get("rawSigmet", ""),
+    }
+    return {"type": "Feature", "geometry": geom, "properties": props}
+
+
+def gairmet_feature(g: dict) -> dict | None:
+    geom = _geometry(g.get("coords"), line=str(g.get("geom", "")).upper() == "LINE")
+    if geom is None:
+        return None
+    props = {
+        "kind": "gairmet",
+        "product": g.get("product"),
+        "id": g.get("tag"),
+        "hazard": g.get("hazard"),
+        "severity": g.get("severity"),
+        "qualifier": g.get("due_to"),
+        "base": g.get("base"),
+        "top": g.get("top"),
+        "base_fl": _fl_from_hundreds(g.get("base")),
+        "top_fl": _fl_from_hundreds(g.get("top")),
+        "level": g.get("level"),  # freezing-level contours (FZLVL)
+        "forecast_hour": g.get("forecastHour"),
+        "valid_time": g.get("validTime"),
+        "valid_from": _iso(g.get("issueTime")),
+        "valid_to": _iso(g.get("expireTime")),
+        "raw": None,
+    }
+    return {"type": "Feature", "geometry": geom, "properties": props}
+
+
+_NORMALISERS: dict[str, Callable[[dict], dict | None]] = {
+    "pirep": pirep_feature,
+    "airsigmet": airsigmet_feature,
+    "isigmet": isigmet_feature,
+    "gairmet": gairmet_feature,
+}
+
+
+def to_feature_collection(endpoint: str, records: list[dict], info: dict | None = None) -> dict:
+    """Normalise an AWC JSON list into a GeoJSON FeatureCollection with a ``metadata`` member."""
+    norm = _NORMALISERS[endpoint]
+    features = [f for f in (norm(r) for r in records if isinstance(r, dict)) if f is not None]
+    meta = {
+        "source": "NOAA/NWS Aviation Weather Center",
+        "endpoint": f"{BASE_URL}/{endpoint}",
+        "upstream_count": len(records),
+        "count": len(features),
+        "truncated": len(records) >= MAX_RESULTS,
+        **(info or {}),
+    }
+    return {"type": "FeatureCollection", "features": features, "metadata": meta}
+
+
+def overlaps_fl(props: dict, fl: int, tol: int = FL_TOLERANCE) -> bool:
+    """True when a PIREP is within ±tol (hundreds of ft) of ``fl``, by its flight level or its
+    reported turbulence/icing layer (base-top)."""
+    lo, hi = fl - tol, fl + tol
+    if props.get("fl") is not None and lo <= props["fl"] <= hi:
+        return True
+    for base_key, top_key in (("turb_base", "turb_top"), ("ice_base", "ice_top")):
+        b, t = props.get(base_key), props.get(top_key)
+        if b is None and t is None:
+            continue
+        b = t if b is None else b
+        t = b if t is None else t
+        if min(b, t) <= hi and max(b, t) >= lo:
+            return True
+    return False
+
+
+def filter_fl(fc: dict, fl: int | None, tol: int = FL_TOLERANCE) -> dict:
+    if fl is None:
+        return fc
+    feats = [f for f in fc["features"] if overlaps_fl(f["properties"], fl, tol)]
+    meta = {**fc.get("metadata", {}), "count": len(feats), "fl_filter": {"fl": fl, "tolerance_ft": tol * 100}}
+    return {**fc, "features": feats, "metadata": meta}
+
+
+# ---------------------------------------------------------------- public API
+
+
+def pireps(bbox: tuple[float, float, float, float] = CONUS_BBOX, age: int = DEFAULT_AGE_H) -> dict:
+    if not (1 <= age <= MAX_AGE_H):
+        raise ValueError(f"age must be 1-{MAX_AGE_H} hours")
+    data, info = client.get("pirep", {"bbox": bbox_param(bbox), "age": str(age)})
+    fc = to_feature_collection("pirep", data, info)
+    fc["metadata"].update(bbox=list(bbox), age_h=age)
+    return fc
+
+
+def advisories(kind: str) -> dict:
+    endpoint = ADVISORY_TYPES.get(kind)
+    if endpoint is None:
+        raise ValueError(f"type must be one of {sorted(ADVISORY_TYPES)}")
+    data, info = client.get(endpoint, {})
+    fc = to_feature_collection(endpoint, data, info)
+    fc["metadata"]["type"] = kind
+    return fc

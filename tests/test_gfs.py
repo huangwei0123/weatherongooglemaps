@@ -209,3 +209,16 @@ def test_cli_fetch_fhrs_writes_manifest(monkeypatch, tmp_path, capsys):
     m = gfs.read_manifest("2026121012", tmp_path)
     assert m["fhrs"] == [0, 3, 9]
     assert m["fields"] == [{"var": "TMP", "level": "2 m above ground"}]
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_parse_idx_any_line_endings(newline):
+    """CRLF (e.g. a Windows checkout without .gitattributes) or CR line endings parse like LF."""
+    lf = FIXTURE.read_bytes().decode("ascii").replace("\r\n", "\n")
+    text = lf.replace("\n", newline)
+    assert ("\r" in text) == (newline != "\n")
+    entries = gfs.parse_idx(text)
+    assert entries == gfs.parse_idx(lf)
+    assert len(entries) == 9
+    assert all("\r" not in (e.forecast + e.level + e.var) for e in entries)
+    assert gfs.find_entry(entries, "TMP", "2 m above ground").range_header == "bytes=402249307-403124960"

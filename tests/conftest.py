@@ -1,8 +1,21 @@
 from __future__ import annotations
 
+import httpx
 import numpy as np
 import pytest
 import xarray as xr
+
+from wogm import awc
+
+
+@pytest.fixture(autouse=True)
+def no_awc_network(monkeypatch):
+    """Tests stay offline: the shared AWC client fails loudly unless a test installs its own mock."""
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"unexpected AWC network request in tests: {request.url}")
+
+    monkeypatch.setattr(awc, "client", awc.AwcClient(transport=httpx.MockTransport(refuse)))
 
 
 def make_global_field(fill: float | None = None) -> xr.DataArray:
