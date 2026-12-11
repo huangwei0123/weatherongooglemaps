@@ -4,12 +4,86 @@ One entry per completed milestone (source: `harness/WORKLOG.md`). Newest first.
 
 ## [Unreleased]
 
-Planned, in this order: **M5** AWC PIREPs + SIGMET / international SIGMET /
-G-AIRMET overlays (merges the former M6; the number M6 is retired) · **M4**
-GFS flight-level wind speed and temperature (deprioritised until after M5) ·
-**M7** global GTG-style turbulence diagnostics from GFS, benchmarked against
-DAFS GTG v4 and PIREPs · **M8** scheduled ingest, cache pruning, configurable
-basemap, container.
+Planned (round-3 plan), in this order: **M8a** single-flight downloads, run window,
+domain short-cut, upstream budgets · **M8b** disk-cache cap, per-client rate limits,
+gzip, basic headers · **M6** embeddable tile API (opt-in CORS, TileJSON, MapLibre /
+OpenLayers / Leaflet examples) · **M4b** GTG-N 15-minute nowcast layer · **M7** open
+verification of DAFS GTG/IFI (and GTG-N) against PIREPs · **M4** GFS flight-level wind
+and temperature · **M8** scheduled ingest, configurable basemap, container. Optional
+**M7x**: global GFS GTG-style diagnostic as a labelled comparison product.
+
+Until M8a/M8b land, the server is **not safe to expose publicly**.
+
+## M5c: PIREP window splitting, GTG east-edge mask, Linux ecCodes for CI (2026-12-11), commit `157e9a1`
+
+- `wogm/awc.py`: `/api/pireps` now fetches fixed, :00/:30-aligned windows instead of one
+  request: the open half hour (end may lie in the future), `2·age − 2` closed half hours and
+  one closed hour at the old end, so `2·age` upstream requests (4 for the default 2 h).
+  Merge, de-duplicate by `(obsTime, lat, lon, rawOb)`, clip to `[now − age, now]`.
+  Closed windows (ended > 10 min ago) are cached 1 h, the open one 5 min.
+  New `metadata.window`, `metadata.windows[]` (per-window count / truncated / closed /
+  cached / error) and `metadata.incomplete`; `truncated` is true if any window hit 400.
+  A failed window is logged and skipped. Cache bound 64 → 128 entries.
+- `wogm/layers.py`, `wogm/grids.py`, `wogm/render.py`: `Layer.edge_mask_cells` /
+  `edge_mask_sides`; `gtg_edr` masks **12 cells on the east edge** (configurable with
+  `WOGM_GTG_EAST_EDGE_MASK`, 0–200), applied in grid-index space; `edge_mask` in `/api/layers`.
+- `wogm/app.py`: the tile cache dir is `Layer.cache_name()` (`data/tiles/gtg_edr@e12/…`),
+  so tiles rendered with another mask are never reused. Old `data/tiles/gtg_edr/` is orphaned.
+- `web/overlays.js`: status shows "(incomplete, some time windows failed)".
+- `pyproject.toml` / `uv.lock`: `eccodeslib==2.50.0.34` on non-Windows platforms (the Linux/macOS
+  `eccodes` wheel is pure Python); fixes `Cannot find the ecCodes library` on the Ubuntu runner.
+- Tests: 186 (was 173).
+- Verified: a 2 h request covers the full window (362 reports in 4 windows, 4 upstream GETs
+  for two identical requests); masked tile columns have alpha 0. **Not verified:** a count
+  above 400 (only quiet hours tested). GitHub CI run 48817014940 on this commit: green on
+  `ubuntu-latest` and `windows-latest` (186 passed each, ruff clean).
+
+## M5b: Overlay and slider UX fixes; round-3 plan; CI action pin (2026-12-10), commit `be3a936`
+
+- PIREP icons redrawn: 16 px, hollow, stroke colour = the matching `gtg_edr` / `ifi_sev` legend
+  bin colour, new `pirep-turb-extreme.svg` and `pirep-ice-trace.svg`. The front-end maps
+  turbulence `EXTM` → extreme and icing `TRC` → trace. Symbol key with 8 icons and
+  "same colour = same category as the tile legend".
+- Collapsible panel (`panel=0|1`, `localStorage`, collapsed by default below 600 px); disclaimer
+  moved on narrow screens so it no longer overlaps the attribution.
+- Layer switch keeps the valid time (nearest fhr of the new run), shows "Run … · Valid …",
+  resets opacity to the layer's `alpha` unless pinned (`opacity=` or the opacity slider), and
+  falls back to the layer's `default_level`.
+- Forecast slider debounced: labels on `input`, tiles on `change` or after 250 ms idle.
+  A drag f001 → f013 downloads 2 DAFS fields instead of 13.
+- `flfilter=1` is written to the URL only while the filter applies.
+- New `web/util.js` (pure helpers), Node unit tests `tests/web/*.test.mjs` (8) run by
+  `tests/test_web_js.py` when Node 22+ is present; `tests/test_web_assets.py` checks icon colours
+  against `wogm.layers`.
+- CI: `astral-sh/setup-uv` pinned to `v10.4.2`, `actions/setup-node@v7.2.0` with Node 24.
+- `harness/PLAN.md`: round-3 plan (M5b, M5c, M8a, M8b, M6, M4b, M7, M4, M8).
+- Tests: 173 (was 160) + 8 Node tests.
+
+## Round-2 evaluation (2026-12-10), commit `a0a1949`
+
+Not a milestone. `harness/EVALUATION.md`: market re-check (no open GTG/IFI tile service found;
+Jetcalm and NOAA's ArcGIS services overlap other parts), interactive UI check, and a security
+review for public hosting (unbounded downloads and tile cache, global download lock). It led to
+M5b, M5c and the M8a/M8b hardening milestones.
+
+## M5: AWC PIREPs and SIGMET / G-AIRMET overlays (2026-12-10), commit `df83194`
+
+- New `wogm/awc.py`: AWC Data API client with a generic User-Agent, 10 s timeout, cache per
+  (endpoint, params) with a 5 min TTL, one in-flight upstream request per endpoint, own guard
+  of 20 upstream requests/min, stale copy up to 1 h on errors. Normalises PIREPs, US SIGMETs,
+  international SIGMETs and G-AIRMETs to GeoJSON with a `metadata` member.
+- New endpoints `GET /api/pireps?bbox=&age=&fl=` and `GET /api/advisories?type=`.
+  400 for bad parameters, 502 for AWC errors without a cache, 503 when the own budget is spent.
+- New `web/overlays.js`: four overlay toggles, 5 min auto-refresh, status line, FL filter
+  (±2000 ft of the tile layer's level), text-only popups, URL parameters `overlays=` and
+  `flfilter=1`. Leaflet and Google (`google.maps.Data`, UNVERIFIED) adapters in `web/main.js`.
+- Self-made PIREP SVG icons in `web/img/`.
+- `.gitattributes`: `* text=auto eol=lf`, binaries marked; 38 legacy files renormalised to LF.
+- Tests: 160 (was 123), incl. recorded AWC fixtures; `tests/conftest.py` blocks AWC network access.
+
+## Docs (2026-12-10), commit `0edd59c`
+
+README, CHANGELOG and `docs/` brought up to date through M4a.
 
 ## M4a: NOAA DAFS GTG v4 turbulence and IFI icing tiles over CONUS (2026-12-10), commit `0cbf84e`
 

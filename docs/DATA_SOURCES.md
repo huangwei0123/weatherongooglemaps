@@ -10,12 +10,13 @@ mentions it.
 | NOAA/NWS DAFS GTG v4 (turbulence, CONUS 3 km) | `https://nomads.ncep.noaa.gov/pub/data/nccf/com/dafs/prod/dafs.YYYYMMDD/dafs.tHHz.gtg.3km.conus.fFFF.grib2[.idx]` | `wogm/dafs.py` (`gtg_edr`) | Used |
 | NOAA/NWS DAFS IFI v2 (icing, CONUS 3 km) | `.../dafs.YYYYMMDD/dafs.tHHz.ifi.3km.conus.fFFF.grib2[.idx]` | `wogm/dafs.py` (`ifi_prob`, `ifi_sev`) | Used |
 | NOAA/NWS DAFS IFI v2 (icing, Alaska 3 km) | `.../dafs.YYYYMMDD/dafs.tHHz.ifi.3km.ak.fFFF.grib2[.idx]` | `wogm/dafs.py` CLI (`--product ifi_ak`) | Ingest only, no layer |
+| NOAA/NWS GTG-N nowcast (turbulence, CONUS 3 km, every 15 min, no `.idx`) | `https://nomads.ncep.noaa.gov/pub/data/nccf/com/gtgn/prod/gtgn.YYYYMMDD/HH/gtgn.tHHMMz.3km.grib2` | — | Planned (M4b) |
 | AWC GFA turbulence help (EDR thresholds) | `https://aviationweather.gov/gfa/help/?page=turb` | `wogm/layers.py` (`gtg_edr` bins, cited in a comment) | Reference |
 | GRIB2 code tables 4.2-0-19 and 4.228 (NCEP) | `https://www.nco.ncep.noaa.gov/pmb/docs/grib2/grib2_doc/` | `wogm/layers.py`, `wogm/dafs.py` (parameter numbers, severity codes) | Reference |
 | OpenStreetMap standard tiles | `https://tile.openstreetmap.org/{z}/{x}/{y}.png` | `web/main.js` (Leaflet mode) | Used (default) |
 | Leaflet 1.9.4 via unpkg (SRI-pinned) | `https://unpkg.com/leaflet@1.9.4/dist/` | `web/main.js` | Used (default) |
 | Google Maps JavaScript API | `https://maps.googleapis.com/maps/api/js` (dynamic `importLibrary` loader, `v=weekly`) | `web/main.js` (Google mode) | Used when configured; **UNVERIFIED in a browser** |
-| AWC Data API: PIREPs, SIGMETs, international SIGMETs, G-AIRMETs | `https://aviationweather.gov/api/data/{pirep,airsigmet,isigmet,gairmet}?format=json` | — | Planned (M5) |
+| AWC Data API: PIREPs, US SIGMETs, international SIGMETs, G-AIRMETs | `https://aviationweather.gov/api/data/{pirep,airsigmet,isigmet,gairmet}?format=json` | `wogm/awc.py` (`/api/pireps`, `/api/advisories`) | Used (M5, M5c) |
 
 ## DAFS details
 
@@ -56,13 +57,55 @@ turbulence help (EDR × 100: light 15, moderate 20, severe 44, extreme 79):
 Icing severity (`ifi_sev`) follows GRIB2 code table 4.228: 0 none (transparent),
 1 trace, 2 light, 3 moderate, 4 severe. Codes above 4 (reserved/missing) are transparent.
 
+### GTG eastern-boundary band
+
+The DAFS GTG EDR field sometimes has a strip of elevated values along its eastern grid
+boundary that does not look like weather. Evidence (round-2 evaluation and WORKLOG M5c;
+share of a grid column ≥ 0.15 "light" at f001 FL340):
+
+- Round-2 evaluation: 45 % in the last column vs 1–4 % inside the domain.
+- 2026-12-10 runs 18Z, 19Z, 23Z: 38–41 % in the last column, decaying to the 6–9 % baseline
+  by column −9 to −12; the excess sits in the mid/north-east rows.
+- 2026-12-11 14Z: no band (edge columns at the same level as columns −20…−40). Not seen either
+  at longer lead times of the older runs.
+- One GTG-N nowcast field (2026-12-10 23:00Z) had no band.
+
+`wogm` therefore hides 12 columns (36 km) on the east edge of `gtg_edr` for every run
+(`WOGM_GTG_EAST_EDGE_MASK`, see [ARCHITECTURE](ARCHITECTURE.md#gtg-east-edge-mask)). Whether
+the band persists is not known; re-measure after DAFS changes. IFI was not examined.
+
+## AWC Data API details
+
+Base URL `https://aviationweather.gov/api/data/`, always `format=json`. Docs:
+<https://aviationweather.gov/data/api/>. Verified 2026-12-10/11 with a generic User-Agent.
+
+| Endpoint | Used for | Parameters `wogm` sends | Notes |
+|---|---|---|---|
+| `pirep` | `/api/pireps` | `bbox=minLat,minLon,maxLat,maxLon`, `date=YYYYMMDD_HHMM`, `age=<hours>` | A bbox (or station + radius) is required (400 otherwise). `date` + `age` returns the window ending at `date`, both ends inclusive; fractional `age=0.5` and a `date` in the near future work. Newest first. History reaches at least 9 days back, not 30 |
+| `airsigmet` | `/api/advisories?type=sigmet` | none | US domestic SIGMETs (incl. convective) and AIRMETs; altitudes in feet |
+| `isigmet` | `/api/advisories?type=isigmet` | none | International SIGMETs; `coords` is one ring or a list of rings (`AREAS`) |
+| `gairmet` | `/api/advisories?type=gairmet` | none | CONUS G-AIRMETs (SIERRA/TANGO/ZULU); lat/lon as strings; base/top in hundreds of feet, also `FZL`/`SFC`; freezing-level lines (`geom: LINE`) |
+
+| Limit (AWC API page) | How `wogm` stays inside it |
+|---|---|
+| 100 requests/min | Own sliding-window guard of 20 upstream requests/min for the whole process; over budget → stale copy or HTTP 503 |
+| At most 400 results per response | PIREPs fetched as half-hour windows (plus one hour at the old end), each with its own 400 cap; `metadata.truncated` per window |
+| Custom User-Agent | `wogm/0.1 (aviation weather tile viewer)`; no personal data |
+| Cache, keep requests small | 5 min cache per request (1 h for closed PIREP windows); bbox rounded outward to whole degrees so similar requests share an entry; the front-end always asks for the same CONUS / 2 h query |
+| 204 = no data | Treated as an empty list |
+
+Not used: the bulk cache file `https://aviationweather.gov/data/cache/aircraftreports.cache.csv.gz`
+(an alternative to window splitting) and the AWC `level`/`inten`/`hazard` filters (filtering is done
+locally so the cache stays shared).
+
 ## Update cadence
 
 | Source | Cadence |
 |---|---|
 | GFS | 4 cycles a day (00, 06, 12, 18 UTC), each published over a few hours. AWS can lag NOMADS slightly. `wogm` polls for the newest f000 `.idx` (or uses a fresh local manifest) and caches the answer for 10 min. |
 | DAFS GTG / IFI CONUS | Hourly cycles. `wogm`'s `latest` is the newest cycle with both GTG f018 and IFI f018 published (cached 10 min), usually one or two hours behind the newest partial cycle. |
-| AWC PIREPs / SIGMETs | Continuous (planned M5; server-side cache planned). |
+| AWC PIREPs | Continuous; late reports keep arriving for minutes. `wogm` refreshes the open half-hour window every 5 min and closed windows (ended > 10 min ago) every hour. The browser polls every 5 min. |
+| AWC SIGMETs / G-AIRMETs | Issued and amended as needed (G-AIRMETs on a fixed schedule). `wogm` caches each list 5 min. |
 | OSM tiles | Updated continuously by OSM. The browser caches tiles. |
 
 ## Licensing and attribution
@@ -73,7 +116,7 @@ Icing severity (`ifi_sev`) follows GRIB2 code table 4.228: 0 none (transparent),
 | NOAA/NWS DAFS (GTG v4, IFI v2) | Same as other NWS/NCEP data: public, credit NOAA/NWS, no endorsement implied. Not a certified briefing product as served here. | Attribution "Weather: NOAA/NWS DAFS (GTG v4, IFI v2)" for DAFS layers. The page footer says "Not for operational use. Data: NOAA." |
 | AWS Open Data (NODD) | Data stays under NOAA's terms. Access is anonymous and free. | Anonymous HTTPS, User-Agent `wogm/0.1 (GFS tile viewer)` |
 | NOMADS | Public. Heavy or abusive clients get throttled or blocked. | GFS: fallback only. DAFS: one ~1 MB Range request per (run, product, fhr, variable, level), cached on disk. User-Agent `wogm/0.1 (aviation weather tile viewer)`. Never fetches whole files. |
-| aviationweather.gov (NWS AWC) | US Government data. API limits: 100 req/min, max 400 entries per response. AWC asks for a custom User-Agent. | GFA EDR thresholds cited. Data API planned (M5). |
+| aviationweather.gov (NWS AWC) | US Government data, public; credit NOAA/NWS AWC, no endorsement implied. API page: 100 requests/min, at most 400 results per response, a custom User-Agent requested, CORS not permitted (hence the server-side proxy). | Attribution "Reports: NOAA/NWS AWC" whenever an overlay is on. User-Agent `wogm/0.1 (aviation weather tile viewer)`. Own guard of 20 upstream requests/min, 5 min / 1 h caches. GFA EDR thresholds cited. |
 | OpenStreetMap | Data under ODbL. Attribution "© OpenStreetMap contributors" is required. The tile usage policy allows light use and forbids heavy or production use of `tile.openstreetmap.org`. | Attribution shown. Switch to a hosted provider or self-hosted tiles before any public deployment (configurable basemap planned M8). |
 | Leaflet | BSD-2-Clause | Loaded from unpkg with Subresource Integrity hashes |
 | Google Maps Platform | Google Maps Platform Terms of Service. Needs a billing-enabled key. Google's logo and attribution must stay visible. Content caching is restricted. Free monthly usage is set per SKU. | Key only in git-ignored `web/config.local.js`. Restrict it by HTTP referrer and to the Maps JavaScript API. |
@@ -83,9 +126,9 @@ Icing severity (`ifi_sev`) follows GRIB2 code table 4.228: 0 none (transparent),
 | Old source | Replacement |
 |---|---|
 | NCEP FTP `www.ftp.ncep.noaa.gov/data/nccf/com/gfs/prod` (old path `gfs.YYYYMMDDHH/`) | AWS Open Data / NOMADS (`gfs.YYYYMMDD/HH/atmos/`) |
-| ADDS `aviationweather.gov/adds/dataserver_current/httpparam` (PIREP CSV, now 403) | AWC Data API `/api/data/pirep` (planned M5) |
+| ADDS `aviationweather.gov/adds/dataserver_current/httpparam` (PIREP CSV, now 403) | AWC Data API `/api/data/pirep` (done, M5) |
 | Yahoo YQL (retired 2019) | Not needed |
-| Former employer's internal hosts and a commercial SIGWX feed (unreachable) | DAFS GTG/IFI tiles (done, M4a); public AWC SIGMET/G-AIRMET (planned M5) |
-| Third-party PIREP icon host (unreachable) | Self-made SVG icons (planned M5) |
+| Former employer's internal hosts and a commercial SIGWX feed (unreachable) | DAFS GTG/IFI tiles (done, M4a); public AWC SIGMET/G-AIRMET (done, M5) |
+| Third-party PIREP icon host (unreachable) | Self-made SVG icons in `web/img/` (done, M5/M5b) |
 | Google Maps `HeatmapLayer`, `FusionTablesLayer`, `signed_in`, `sensor` | Server-rendered tiles; current loader |
-| WAFS gridded global turbulence/icing | Needs an approved WIFS account; no anonymous source. Global GFS-derived diagnostics planned (M7) |
+| WAFS gridded global turbulence/icing | Needs an approved WIFS account; no anonymous source. A global GFS-derived diagnostic is only an optional comparison product (M7x) |

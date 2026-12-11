@@ -116,7 +116,7 @@ Details live in `harness/WORKLOG.md`. Retired numbers: M6-old (merged into M5). 
   - [x] `web/main.js`: on slider `input`, update only the label. Update the tile URL on `change`, or after 250 ms without input.
   - [x] `web/overlays.js`: drop `flfilter=1` from the URL when the FL filter is disabled.
   - [x] Create `tests/test_web_assets.py` (offline): parse each PIREP SVG's stroke colour and assert it equals the matching `gtg_edr`/`ifi_sev` bin colour from `wogm.layers`. Assert that every icon referenced in `web/overlays.js` exists.
-  - [ ] Documenter (phase 3 of this round): README/CHANGELOG/`docs/` for M5 and M5b. That means `/api/pireps` (`bbox`, `age`, `fl`) and `/api/advisories` (`type`), the URL parameters `overlays=`, `flfilter=`, `panel=` and `opacity=`, `.gitattributes`, the current test count, and removing "Planned" for M5 and the row "slider/keys not exercised".
+  - [x] Documenter (phase 3 of this round): README/CHANGELOG/`docs/` for M5 and M5b. That means `/api/pireps` (`bbox`, `age`, `fl`) and `/api/advisories` (`type`), the URL parameters `overlays=`, `flfilter=`, `panel=` and `opacity=`, `.gitattributes`, the current test count, and removing "Planned" for M5 and the row "slider/keys not exercised".
 - Acceptance criteria:
   - `uv run pytest -q tests/test_web_assets.py` passes.
   - CDP drag f001 → f013 on `/?layer=gtg_edr&level=FL340&fhr=1` with an empty `data/dafs/`: afterwards `ls data/dafs/*/ | grep -c FL340` is ≤ 2 (f001 + f013). Without CDP, mark UNVERIFIED.
