@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from wogm import dafs, gfs
+from wogm import config, dafs, gfs
 
 GFS_FHRS: tuple[int, ...] = tuple(range(0, 49, 3))  # f000-f048 every 3 h (user answer 2026-12-09)
 DAFS_GTG_FHRS: tuple[int, ...] = dafs.PRODUCTS["gtg"]["fhrs"]  # f000-f018 hourly
@@ -43,6 +43,18 @@ class Source:
         if run.hour % self.cycle_hours:
             raise ValueError(f"{self.title} runs are every {self.cycle_hours} h, got {run_id!r}")
         return run
+
+    def allowed_runs(self, latest: str, n: int | None = None) -> list[str]:
+        """The served run window: ``latest`` and the ``n - 1`` cycles before it, newest first.
+
+        ``n`` defaults to ``WOGM_KEEP_RUNS_<SOURCE>`` (wogm.config). Explicit runs outside this
+        window are refused before any download (M8a), so the AWS multi-year GFS archive and
+        old NOMADS cycles cannot be pulled through the tile endpoint.
+        """
+        count = config.settings.keep_runs(self.name) if n is None else n
+        newest = self.validate_run(latest)
+        step = timedelta(hours=self.cycle_hours)
+        return [(newest - k * step).strftime("%Y%m%d%H") for k in range(count)]
 
     def latest_run(self) -> str:
         """Newest run available upstream (network)."""

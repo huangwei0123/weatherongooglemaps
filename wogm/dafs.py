@@ -33,21 +33,21 @@ import httpx
 import numpy as np
 import xarray as xr
 
-from wogm import gfs
+from wogm import gfs, limits
 from wogm.gfs import IdxEntry, RunNotFound, parse_idx
 
 NOMADS_BASE = "https://nomads.ncep.noaa.gov/pub/data/nccf/com/dafs/prod"
 USER_AGENT = "wogm/0.1 (aviation weather tile viewer)"
-TIMEOUT = httpx.Timeout(60.0, connect=10.0)
+TIMEOUT = httpx.Timeout(30.0, connect=10.0)  # per operation (M8a: was 60 s)
 FT_TO_M = 0.3048
 LEVEL_TOLERANCE_M = 1.0  # GTG levels are int(ft*0.3048), IFI levels keep one decimal
 EARTH_RADIUS_M = 6371229.0  # shapeOfTheEarth = 6
 
-# product key -> file infix, cycle spacing (h), forecast hours
+# product key -> file infix, cycle spacing (h), forecast hours, grid id (wogm.grids.KNOWN_GRIDS)
 PRODUCTS: dict[str, dict] = {
-    "gtg": {"infix": "gtg.3km.conus", "cycle_hours": 1, "fhrs": tuple(range(0, 19))},
-    "ifi": {"infix": "ifi.3km.conus", "cycle_hours": 1, "fhrs": tuple(range(1, 19))},
-    "ifi_ak": {"infix": "ifi.3km.ak", "cycle_hours": 3, "fhrs": tuple(range(1, 19))},
+    "gtg": {"infix": "gtg.3km.conus", "cycle_hours": 1, "fhrs": tuple(range(0, 19)), "grid": "dafs_conus"},
+    "ifi": {"infix": "ifi.3km.conus", "cycle_hours": 1, "fhrs": tuple(range(1, 19)), "grid": "dafs_conus"},
+    "ifi_ak": {"infix": "ifi.3km.ak", "cycle_hours": 3, "fhrs": tuple(range(1, 19)), "grid": "dafs_ak"},
 }
 
 # Short names for idx variable strings. Fields with tablesVersion=2 numbers that wgrib2
@@ -120,7 +120,13 @@ def idx_url(run: datetime, product: str, fhr: int) -> str:
 
 
 def _client() -> httpx.Client:
-    return httpx.Client(timeout=TIMEOUT, headers={"User-Agent": USER_AGENT}, follow_redirects=True)
+    # every request is charged to the NOMADS / AWS budget (wogm.limits; may raise UpstreamBusy)
+    return httpx.Client(
+        timeout=TIMEOUT,
+        headers={"User-Agent": USER_AGENT},
+        follow_redirects=True,
+        event_hooks=limits.EVENT_HOOKS,
+    )
 
 
 def _hour_floor(now: datetime, step: int = 1) -> datetime:

@@ -28,10 +28,12 @@ from pathlib import Path
 import httpx
 import xarray as xr
 
+from wogm import limits
+
 AWS_BASE = "https://noaa-gfs-bdp-pds.s3.amazonaws.com"
 NOMADS_FILTER = "https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p25.pl"
 USER_AGENT = "wogm/0.1 (GFS tile viewer)"
-TIMEOUT = httpx.Timeout(30.0, connect=10.0)
+TIMEOUT = httpx.Timeout(20.0, connect=10.0)  # per operation (M8a: was 30 s)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("WOGM_DATA_DIR", REPO_ROOT / "data"))
@@ -103,7 +105,13 @@ def aws_idx_url(run: datetime, fhr: int) -> str:
 
 
 def _client() -> httpx.Client:
-    return httpx.Client(timeout=TIMEOUT, headers={"User-Agent": USER_AGENT}, follow_redirects=True)
+    # every request is charged to the NOMADS / AWS budget (wogm.limits; may raise UpstreamBusy)
+    return httpx.Client(
+        timeout=TIMEOUT,
+        headers={"User-Agent": USER_AGENT},
+        follow_redirects=True,
+        event_hooks=limits.EVENT_HOOKS,
+    )
 
 
 def latest_run(now: datetime | None = None, max_back: int = 8, fhr: int = 0) -> datetime:

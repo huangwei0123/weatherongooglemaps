@@ -279,3 +279,124 @@ def sample(
     if is_projected(da):
         return sample_projected(da, lon, lat, method, edge_mask)
     return sample_latlon(da, lon, lat, method)
+
+
+# ---------------------------------------------------------------- known grids, tile overlap (M8a)
+
+# Grid keys of the NOAA DAFS 3 km grids as reported by eccodes for records of 2026-12-10.
+# They let the app decide whether a tile touches a product's domain *before* any download.
+KNOWN_GRIDS: dict[str, dict[str, Any]] = {
+    "dafs_conus": {  # Lambert conformal, GTG v4 + IFI v2 CONUS (GTG-N uses the same grid)
+        "GRIB_gridType": "lambert",
+        "GRIB_Nx": 1799,
+        "GRIB_Ny": 1059,
+        "GRIB_DxInMetres": 3000.0,
+        "GRIB_DyInMetres": 3000.0,
+        "GRIB_LaDInDegrees": 38.5,
+        "GRIB_LoVInDegrees": 262.5,
+        "GRIB_Latin1InDegrees": 38.5,
+        "GRIB_Latin2InDegrees": 38.5,
+        "GRIB_latitudeOfFirstGridPointInDegrees": 21.138123,
+        "GRIB_longitudeOfFirstGridPointInDegrees": 237.280472,
+        "GRIB_iScansNegatively": 0,
+        "GRIB_jScansPositively": 1,
+        "GRIB_shapeOfTheEarth": 6,
+        "earth_radius": DEFAULT_EARTH_RADIUS,
+        "wogm_grid": "projected",
+    },
+    "dafs_ak": {  # north polar stereographic, IFI v2 Alaska
+        "GRIB_gridType": "polar_stereographic",
+        "GRIB_Nx": 1299,
+        "GRIB_Ny": 919,
+        "GRIB_DxInMetres": 3000.0,
+        "GRIB_DyInMetres": 3000.0,
+        "GRIB_LaDInDegrees": 60.0,
+        "GRIB_orientationOfTheGridInDegrees": 225.0,
+        "GRIB_latitudeOfFirstGridPointInDegrees": 41.612949,
+        "GRIB_longitudeOfFirstGridPointInDegrees": 185.117126,
+        "GRIB_iScansNegatively": 0,
+        "GRIB_jScansPositively": 1,
+        "GRIB_shapeOfTheEarth": 6,
+        "earth_radius": DEFAULT_EARTH_RADIUS,
+        "wogm_grid": "projected",
+    },
+}
+
+_border_lock = threading.Lock()
+_borders: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+
+
+def _grid_border_lonlat(grid_id: str) -> tuple[np.ndarray, np.ndarray]:
+    """Lon (-180..180) / lat of every grid point on the outer ring of a known grid (cached)."""
+    with _border_lock:
+        hit = _borders.get(grid_id)
+        if hit is not None:
+            return hit
+        g = _build_projected_grid(tuple(sorted(KNOWN_GRIDS[grid_id].items())))  # private Proj
+        i = np.arange(g.nx, dtype=float)
+        j = np.arange(g.ny, dtype=float)
+        fi = np.concatenate([i, np.full(g.ny, g.nx - 1.0), i[::-1], np.zeros(g.ny)])
+        fj = np.concatenate([np.zeros(g.nx), j, np.full(g.nx, g.ny - 1.0), j[::-1]])
+        lon, lat = g.proj(g.x0 + fi * g.dx, g.y0 + fj * g.dy, inverse=True)
+        out = ((np.asarray(lon) + 180.0) % 360.0 - 180.0, np.asarray(lat))
+        _borders[grid_id] = out
+        return out
+
+
+def _tile_bounds(z: int, x: int, y: int) -> tuple[float, float, float, float]:
+    """(west, south, east, north) of an XYZ (Web Mercator) tile in degrees."""
+    n = 1 << z
+    if not (z >= 0 and 0 <= x < n and 0 <= y < n):
+        raise ValueError(f"tile {z}/{x}/{y} out of range")
+
+    def lat(t: float) -> float:
+        return float(np.degrees(np.arctan(np.sinh(np.pi * (1.0 - 2.0 * t)))))
+
+    return x / n * 360.0 - 180.0, lat((y + 1) / n), (x + 1) / n * 360.0 - 180.0, lat(y / n)
+
+
+def tile_intersects_grid(grid: str | Mapping[str, Any] | None, z: int, x: int, y: int) -> bool:
+    """Whether XYZ tile ``z/x/y`` overlaps a projected grid (from constants; no field needed).
+
+    ``grid`` is a :data:`KNOWN_GRIDS` id (or its attrs mapping; ``None`` = global grid -> True).
+    The tile overlaps the grid iff (a) a point of the grid's outer ring lies inside the tile
+    (every grid point on the ring is tested, i.e. 3 km spacing, so a crossing edge cannot slip
+    between samples on any tile up to z7 except for a sliver under one cell), or (b) the tile
+    lies entirely inside the grid, tested with its centre and corners in grid index space.
+    """
+    if grid is None:
+        return True
+    grid_id = grid if isinstance(grid, str) else _known_id(grid)
+    if grid_id is None:
+        return True  # unknown grid: never skip
+    west, south, east, north = _tile_bounds(z, x, y)
+    lon, lat = _grid_border_lonlat(grid_id)
+    if np.any((lon >= west) & (lon <= east) & (lat >= south) & (lat <= north)):
+        return True
+    g = projected_grid(KNOWN_GRIDS[grid_id])
+    qlon = np.array([(west + east) / 2, west, east, west, east])
+    qlat = np.array([(south + north) / 2, south, south, north, north])
+    fi, fj = g.index(qlon, qlat)
+    inside = np.isfinite(fi) & np.isfinite(fj) & (fi >= 0) & (fi <= g.nx - 1) & (fj >= 0) & (fj <= g.ny - 1)
+    return bool(inside.any())
+
+
+def _known_id(attrs: Mapping[str, Any]) -> str | None:
+    for gid, known in KNOWN_GRIDS.items():
+        if all(attrs.get(k) == v for k, v in known.items() if k.startswith("GRIB_")):
+            return gid
+    return None
+
+
+def matches_known_grid(attrs: Mapping[str, Any], grid_id: str, tol: float = 1e-4) -> bool:
+    """True when a loaded field's grid keys match the constants of ``grid_id`` (within ``tol``)."""
+    for k, v in KNOWN_GRIDS[grid_id].items():
+        if not k.startswith("GRIB_") or k not in attrs:
+            continue
+        a = attrs[k]
+        if isinstance(v, float):
+            if abs(float(a) - v) > tol:
+                return False
+        elif a != v:
+            return False
+    return True

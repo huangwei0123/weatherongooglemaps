@@ -6,7 +6,8 @@ Endpoints (verified 2026-12-10, ``format=json``):
   At most 400 reports are returned (newest first), so a busy CONUS window is truncated.
   ``date=YYYYMMDD_HHMM`` + ``age`` returns the window ending at ``date`` (both ends inclusive);
   a fractional ``age=0.5`` and a ``date`` in the near future are accepted (verified 2026-12-11).
-  :func:`pireps` therefore splits a request into fixed, cacheable half-hour windows (M5c).
+  :func:`pireps` therefore splits a request into fixed, cacheable half-hour windows (M5c),
+  fetched concurrently (M8a).
 - ``/api/data/airsigmet``: US domestic SIGMETs (incl. convective) / AIRMETs; altitudes in ft.
 - ``/api/data/isigmet``: international SIGMETs (ICAO format); ``coords`` is a ring, or a list
   of rings when ``geom == "AREAS"``.
@@ -15,7 +16,9 @@ Endpoints (verified 2026-12-10, ``format=json``):
 
 AWC asks clients to send a descriptive User-Agent, keep requests small and infrequent (limit
 100 requests/min) and cache. Every upstream response is cached per (endpoint, params) for
-``TTL_S`` seconds, a global sliding-window guard keeps us far below the AWC limit, and a stale
+``TTL_S`` seconds (5 min); closed PIREP windows (ended more than 10 min ago) for
+``CLOSED_TTL_S`` (1 h). Concurrent misses of the same (endpoint, params) collapse to one
+upstream request, a global sliding-window guard keeps us far below the AWC limit, and a stale
 copy (up to ``STALE_MAX_S``) is served when AWC is unreachable.
 """
 
@@ -27,10 +30,13 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
+
+from wogm.limits import KeyedLocks
 
 log = logging.getLogger("wogm.awc")
 
@@ -45,6 +51,7 @@ STALE_MAX_S = 3600.0  # serve a cached copy up to 1 h old when AWC fails
 MAX_UPSTREAM_PER_MIN = 20  # our own guard, well below AWC's 100 requests/min
 MAX_CACHE_ENTRIES = 128  # PIREP windows are cached individually
 MAX_RESULTS = 400  # AWC returns at most 400 entries; a full page means "truncated"
+PIREP_FETCH_WORKERS = 4  # PIREP windows fetched in parallel (all 4 of the default 2 h request)
 
 ENDPOINTS = {"pirep", "airsigmet", "isigmet", "gairmet"}
 ADVISORY_TYPES = {"sigmet": "airsigmet", "isigmet": "isigmet", "gairmet": "gairmet"}
@@ -96,8 +103,8 @@ class AwcClient:
         # key -> (clock time, UTC ISO, data, ttl seconds)
         self._cache: dict[tuple, tuple[float, str, Any, float]] = {}
         self._recent: deque[float] = deque()
-        self._lock = threading.Lock()  # guards the dicts
-        self._fetch_locks: dict[str, threading.Lock] = {e: threading.Lock() for e in ENDPOINTS}
+        self._lock = threading.Lock()  # guards the cache and the guard deque; never held during I/O
+        self._fetch_locks = KeyedLocks()  # single-flight per (endpoint, params)
 
     def clear(self) -> None:
         with self._lock:
@@ -127,8 +134,9 @@ class AwcClient:
             raise ValueError(f"unknown AWC endpoint {endpoint!r}")
         params = {**params, "format": "json"}
         key = (endpoint, tuple(sorted(params.items())))
-        # one upstream request at a time per endpoint, so concurrent misses for a key collapse to one
-        with self._fetch_locks[endpoint]:
+        # one upstream request at a time per (endpoint, params): concurrent misses for a key
+        # collapse to one, while different keys (e.g. PIREP windows) are fetched in parallel
+        with self._fetch_locks.hold(key):
             now = self.clock()
             with self._lock:
                 hit = self._cache.get(key)
@@ -162,7 +170,8 @@ class AwcClient:
 
     def _fetch(self, endpoint: str, params: dict[str, str]) -> Any:
         url = f"{BASE_URL}/{endpoint}"
-        self.upstream_requests += 1
+        with self._lock:
+            self.upstream_requests += 1
         log.info("AWC upstream GET %s?%s", url, _qs(params))
         try:
             with self._client() as client:
@@ -541,25 +550,41 @@ def pireps(
     ``[now - age, now]``. A window whose end is more than ``CLOSED_AFTER_S`` old is cached for
     ``CLOSED_TTL_S``, the others for ``TTL_S``. If some windows fail (and have no cached copy),
     the rest is returned with ``metadata.incomplete = true``; if all fail, the first error is raised.
+    The windows are fetched concurrently (``PIREP_FETCH_WORKERS``), each through the cached,
+    single-flight, rate-guarded :class:`AwcClient`.
     """
     now = (now or utcnow()).astimezone(UTC)
     windows = pirep_windows(now, age)
     start_t = now - timedelta(hours=age)
+    awc_client = client  # the module-level client (replaced in tests)
+
+    def fetch(window: tuple[datetime, datetime]) -> tuple[Any, dict] | AwcError:
+        w_start, w_end = window
+        closed = (now - w_end).total_seconds() > CLOSED_AFTER_S
+        try:
+            return awc_client.get(
+                "pirep", _window_params(bbox, w_start, w_end), ttl_s=CLOSED_TTL_S if closed else TTL_S
+            )
+        except AwcError as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=min(PIREP_FETCH_WORKERS, len(windows))) as pool:
+        results = list(pool.map(fetch, windows))  # same order as ``windows`` (newest first)
+
     merged: dict[tuple, dict] = {}
     upstream_count = 0
     win_meta: list[dict] = []
     infos: list[dict] = []
     errors: list[AwcError] = []
-    for w_start, w_end in windows:
+    for (w_start, w_end), result in zip(windows, results, strict=True):
         closed = (now - w_end).total_seconds() > CLOSED_AFTER_S
-        params = _window_params(bbox, w_start, w_end)
-        try:
-            data, info = client.get("pirep", params, ttl_s=CLOSED_TTL_S if closed else TTL_S)
-        except AwcError as exc:
+        if isinstance(result, AwcError):
+            exc = result
             log.warning("AWC pirep window %s..%s failed: %s", _fmt(w_start), _fmt(w_end), exc)
             errors.append(exc)
             win_meta.append({"window": [_fmt(w_start), _fmt(w_end)], "error": str(exc)})
             continue
+        data, info = result
         infos.append(info)
         upstream_count += len(data)
         win_meta.append(

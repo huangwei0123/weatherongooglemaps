@@ -321,7 +321,8 @@ def test_pirep_windows_age2():
 
 def test_pirep_window_urls(upstream):
     awc.pireps(awc.CONUS_BBOX, 2)
-    assert upstream.pirep_dates() == [
+    # windows are fetched concurrently, so the request order is not fixed
+    assert sorted(upstream.pirep_dates(), reverse=True) == [
         ("20261210_2100", "0.5"),
         ("20261210_2030", "0.5"),
         ("20261210_2000", "0.5"),
@@ -373,7 +374,7 @@ def test_cache_key_includes_params(upstream):
 
 def test_upstream_request_shape(upstream):
     awc.pireps(awc.CONUS_BBOX, 2)
-    req = upstream.requests[0]
+    req = next(r for r in upstream.requests if r.url.params.get("date") == "20261210_2100")
     assert str(req.url).startswith("https://aviationweather.gov/api/data/pirep?")
     assert dict(req.url.params) == {
         "bbox": "20,-130,55,-60",
@@ -443,6 +444,49 @@ def test_concurrent_requests_collapse(upstream):
         results = list(pool.map(lambda _: awc.advisories("gairmet"), range(8)))
     assert len(upstream.requests) == 1
     assert all(r["features"] == results[0]["features"] for r in results)
+
+
+def test_pirep_windows_fetched_concurrently(monkeypatch):
+    """The 4 windows of a 2 h request are in flight together (a barrier of 4 would time out if
+    they were fetched one by one); a second identical request at the same time waits on the
+    per-(endpoint, params) locks and is served from the cache: 4 upstream requests in total."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    up = Upstream()
+    all_in_flight = threading.Barrier(4, timeout=5)
+
+    def handler(request):
+        all_in_flight.wait()
+        return up(request)
+
+    c = awc.AwcClient(clock=FakeClock(), transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(awc, "client", c)
+    monkeypatch.setattr(awc, "utcnow", lambda: RECORDED_AT)
+    with ThreadPoolExecutor(2) as pool:
+        a, b = pool.map(lambda _: awc.pireps(awc.CONUS_BBOX, 2), range(2))
+    assert len(up.requests) == 4 == c.upstream_requests
+    assert a["features"] == b["features"] and a["metadata"]["count"] == 11
+    assert a["metadata"]["incomplete"] is False and b["metadata"]["incomplete"] is False
+    assert len(c._fetch_locks) == 0
+
+
+def test_failed_window_logs_and_flags_incomplete(upstream, monkeypatch, caplog):
+    real = upstream.__call__
+
+    def flaky(request):
+        if request.url.params.get("date") == "20261210_2030":
+            return httpx.Response(500, json={"status": "error"})
+        return real(request)
+
+    c = awc.AwcClient(clock=FakeClock(), transport=httpx.MockTransport(flaky))
+    monkeypatch.setattr(awc, "client", c)
+    with caplog.at_level("WARNING", logger="wogm.awc"):
+        fc = awc.pireps(awc.CONUS_BBOX, 2)
+    meta = fc["metadata"]
+    assert meta["incomplete"] is True
+    assert [("error" in w) for w in meta["windows"]] == [False, True, False, False]
+    assert any("20:00:00Z..2026-12-10T20:30:00Z failed" in r.getMessage() for r in caplog.records)
 
 
 # ---------------------------------------------------------------- HTTP API

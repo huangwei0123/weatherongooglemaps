@@ -319,8 +319,8 @@ function setupControls() {
   });
   op.addEventListener("change", syncUrl);
 
-  // Left/right (or down/up) arrows step the forecast hour unless a form control has focus,
-  // where the browser's own arrow handling applies.
+  // Left/right arrows (or PageDown/PageUp) step the forecast hour unless a form control has
+  // focus, where the browser's own key handling applies.
   document.addEventListener("keydown", (ev) => {
     if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLSelectElement) return;
     if (ev.altKey || ev.ctrlKey || ev.metaKey) return;

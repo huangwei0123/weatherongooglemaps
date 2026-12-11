@@ -6,6 +6,7 @@ import pytest
 import xarray as xr
 
 from wogm import awc
+from wogm.grids import KNOWN_GRIDS
 
 
 @pytest.fixture(autouse=True)
@@ -39,43 +40,10 @@ def global_field() -> xr.DataArray:
     return make_global_field()
 
 
-# Grid keys of the NOAA DAFS CONUS 3 km Lambert conformal grid (eccodes, 2026-12-10).
-CONUS_ATTRS: dict = {
-    "GRIB_gridType": "lambert",
-    "GRIB_Nx": 1799,
-    "GRIB_Ny": 1059,
-    "GRIB_DxInMetres": 3000.0,
-    "GRIB_DyInMetres": 3000.0,
-    "GRIB_LaDInDegrees": 38.5,
-    "GRIB_LoVInDegrees": 262.5,
-    "GRIB_Latin1InDegrees": 38.5,
-    "GRIB_Latin2InDegrees": 38.5,
-    "GRIB_latitudeOfFirstGridPointInDegrees": 21.138123,
-    "GRIB_longitudeOfFirstGridPointInDegrees": 237.280472,
-    "GRIB_iScansNegatively": 0,
-    "GRIB_jScansPositively": 1,
-    "GRIB_shapeOfTheEarth": 6,
-    "earth_radius": 6371229.0,
-    "wogm_grid": "projected",
-}
-
-# Grid keys of the NOAA DAFS Alaska IFI 3 km polar stereographic grid (eccodes, 2026-12-10).
-AK_ATTRS: dict = {
-    "GRIB_gridType": "polar_stereographic",
-    "GRIB_Nx": 1299,
-    "GRIB_Ny": 919,
-    "GRIB_DxInMetres": 3000.0,
-    "GRIB_DyInMetres": 3000.0,
-    "GRIB_LaDInDegrees": 60.0,
-    "GRIB_orientationOfTheGridInDegrees": 225.0,
-    "GRIB_latitudeOfFirstGridPointInDegrees": 41.612949,
-    "GRIB_longitudeOfFirstGridPointInDegrees": 185.117126,
-    "GRIB_iScansNegatively": 0,
-    "GRIB_jScansPositively": 1,
-    "GRIB_shapeOfTheEarth": 6,
-    "earth_radius": 6371229.0,
-    "wogm_grid": "projected",
-}
+# Grid keys of the NOAA DAFS CONUS 3 km Lambert conformal grid and the Alaska IFI 3 km polar
+# stereographic grid (eccodes, 2026-12-10); the constants live in wogm.grids since M8a.
+CONUS_ATTRS: dict = dict(KNOWN_GRIDS["dafs_conus"])
+AK_ATTRS: dict = dict(KNOWN_GRIDS["dafs_ak"])
 
 
 def make_lcc_field(step: int = 10, value: str = "lat") -> xr.DataArray:
@@ -98,3 +66,15 @@ def make_lcc_field(step: int = 10, value: str = "lat") -> xr.DataArray:
     else:
         values = np.full((ny, nx), float(value), dtype=np.float32)
     return xr.DataArray(values, dims=("y", "x"), attrs=attrs, name="synthetic_lcc")
+
+
+@pytest.fixture(autouse=True)
+def default_limits(monkeypatch):
+    """Every test starts with the default settings (ignoring WOGM_* in the developer's shell)
+    and fresh upstream budgets / download slots, so limit state never leaks between tests."""
+    from wogm import config, limits
+
+    monkeypatch.setattr(config, "settings", config.Settings())
+    limits.reset(config.Settings())
+    yield
+    limits.reset(config.Settings())

@@ -128,3 +128,67 @@ def test_edge_mask_other_sides_and_errors():
     assert not grids.edge_mask_outside(fi, fj, 100, 100, {"north": 0}).any()
     with pytest.raises(ValueError):
         grids.edge_mask_outside(fi, fj, 100, 100, {"up": 3})
+
+
+# ---------------------------------------------------------------- tile / domain overlap (M8a)
+
+
+@pytest.mark.parametrize(
+    ("grid", "zxy", "expected"),
+    [
+        ("dafs_conus", (4, 3, 5), True),  # western US, partly north of the domain
+        ("dafs_conus", (4, 8, 8), False),  # Africa / South Atlantic ("2/4/8/8" = fhr 2, z4 x8 y8)
+        ("dafs_conus", (0, 0, 0), True),  # the whole grid lies inside the world tile
+        ("dafs_conus", (7, 29, 48), True),  # Kansas: tile entirely inside the grid
+        ("dafs_conus", (4, 0, 0), False),  # Bering Sea / Siberia
+        ("dafs_conus", (5, 4, 13), True),  # Pacific off California: the slanted west edge crosses it
+        ("dafs_conus", (5, 2, 12), False),  # Pacific, 1000 km further west
+        ("dafs_ak", (4, 0, 4), True),  # western Alaska (the AK grid crosses the antimeridian)
+        ("dafs_ak", (4, 15, 4), True),  # Aleutians west of 180
+        ("dafs_ak", (4, 4, 6), False),  # CONUS
+        (None, (4, 8, 8), True),  # global grid
+    ],
+)
+def test_tile_intersects_grid(grid, zxy, expected):
+    assert grids.tile_intersects_grid(grid, *zxy) is expected
+
+
+def test_tile_intersects_grid_accepts_attrs():
+    assert grids.tile_intersects_grid(CONUS_ATTRS, 4, 3, 5) is True
+    assert grids.tile_intersects_grid(CONUS_ATTRS, 4, 8, 8) is False
+    assert grids.tile_intersects_grid({"GRIB_gridType": "unknown"}, 4, 8, 8) is True  # never skip
+    with pytest.raises(ValueError):
+        grids.tile_intersects_grid("dafs_conus", 2, 4, 8)
+
+
+@pytest.mark.parametrize("grid_id", ["dafs_conus", "dafs_ak"])
+def test_tile_intersects_has_no_false_negatives(grid_id):
+    """Brute force: every tile in which a full-size constant field samples to a value must be
+    reported as intersecting (z2-z5, 32x32 samples per tile)."""
+    attrs = grids.KNOWN_GRIDS[grid_id]
+    da = make_lcc_field(step=1, value="1.0") if grid_id == "dafs_conus" else None
+    if da is None:
+        import xarray as xr
+
+        da = xr.DataArray(
+            np.ones((attrs["GRIB_Ny"], attrs["GRIB_Nx"]), dtype=np.float32), dims=("y", "x"), attrs=attrs
+        )
+    hits = skipped_with_data = 0
+    for z in range(2, 6):
+        n = 1 << z
+        for x in range(n):
+            for y in range(n):
+                lon, lat = tile_lonlat(z, x, y, size=32)
+                has_data = bool(np.isfinite(grids.sample(da, lon, lat, "nearest")).any())
+                inter = grids.tile_intersects_grid(grid_id, z, x, y)
+                hits += inter
+                skipped_with_data += has_data and not inter
+    assert skipped_with_data == 0
+    assert 0 < hits < 0.2 * sum(4**z for z in range(2, 6))  # most of the world is skipped
+
+
+def test_known_grid_matches_loaded_attrs():
+    assert grids.matches_known_grid(CONUS_ATTRS, "dafs_conus")
+    assert grids.matches_known_grid(dict(CONUS_ATTRS, GRIB_LoVInDegrees=262.50001), "dafs_conus")
+    assert not grids.matches_known_grid(dict(CONUS_ATTRS, GRIB_Nx=1800), "dafs_conus")
+    assert not grids.matches_known_grid(AK_ATTRS, "dafs_conus")

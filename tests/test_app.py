@@ -172,7 +172,7 @@ def test_index_served(client):
 @pytest.mark.parametrize(
     ("exc", "status"),
     [
-        (app_module.gfs.RunNotFound("GFS run 2030010100 f000 not found on AWS or NOMADS"), 404),
+        (app_module.gfs.RunNotFound("GFS run 2026120912 f000 not found on AWS or NOMADS"), 404),
         (RuntimeError("could not fetch: AWS: 503; NOMADS: 500"), 502),
     ],
 )
@@ -182,7 +182,7 @@ def test_missing_run_is_404_other_upstream_errors_502(client, monkeypatch, exc, 
 
     monkeypatch.setattr(app_module, "load_field", REAL_LOAD_FIELD)
     monkeypatch.setattr(app_module.gfs, "fetch_field", fake_fetch)
-    r = client.get("/tiles/t2m/2030010100/0/0/0/0.png")
+    r = client.get("/tiles/t2m/2026120912/0/0/0/0.png")  # inside the 4-run window
     assert r.status_code == status
     assert str(exc) in r.json()["detail"]
 
@@ -247,11 +247,13 @@ def test_dafs_tile_inside_and_outside_domain(client, monkeypatch, tmp_path):
     assert r_in.status_code == r_out.status_code == 200
     assert Image.open(io.BytesIO(r_in.content)).getextrema()[3] == (0, 255)
     assert Image.open(io.BytesIO(r_out.content)).getextrema()[3] == (0, 0)
-    # one field load for both tiles; the empty tile is cached on disk too
+    # one field load (the inside tile); the outside tile is answered from the grid constants (M8a)
     assert client.calls == [("2026120918", 1, "gtg_edr", "FL340")]
     gtg_dir = app_module.LAYERS["gtg_edr"].cache_name()  # "gtg_edr@e12": mask is in the cache key
     assert gtg_dir.startswith("gtg_edr@e")
-    assert (tmp_path / "tiles" / gtg_dir / "2026120918" / "1" / "FL340" / "4" / "8" / "8.png").exists()
+    tiles = tmp_path / "tiles" / gtg_dir / "2026120918" / "1" / "FL340" / "4"
+    assert (tiles / "3" / "5.png").exists()
+    assert not (tiles / "8" / "8.png").exists()  # nothing written for out-of-domain tiles
 
 
 def test_dafs_load_field_routing(client, monkeypatch, tmp_path):
@@ -270,10 +272,11 @@ def test_dafs_load_field_routing(client, monkeypatch, tmp_path):
     assert seen == [("2026120917", "ifi", 2, "ICESEV", "FL120")]
 
     def gone(*args, **kwargs):
-        raise app_module.gfs.RunNotFound("DAFS ifi run 2026010100 f001 not found on NOMADS")
+        raise app_module.gfs.RunNotFound("DAFS ifi run 2026120914 f001 not found on NOMADS")
 
     monkeypatch.setattr(app_module.dafs, "fetch_field", gone)
-    assert client.get("/tiles/ifi_prob/2026010100/1/4/3/5.png").status_code == 404
+    r = client.get("/tiles/ifi_prob/2026120914/1/4/3/5.png")  # inside the 6-run window
+    assert r.status_code == 404 and "not found on NOMADS" in r.json()["detail"]
 
 
 def test_field_cache_is_bounded_by_bytes(client, monkeypatch):
@@ -286,3 +289,73 @@ def test_field_cache_is_bounded_by_bytes(client, monkeypatch):
         assert client.get(f"/tiles/gtg_edr/latest/{fhr}/4/3/5.png").status_code == 200
     assert len(app_module._fields) == 2
     assert [k[3] for k in app_module._fields] == [4, 5]  # least recently used evicted first
+
+
+# ---------------------------------------------------------------- M8a: run window, domain, 503
+
+
+@pytest.mark.parametrize(
+    ("url", "status"),
+    [
+        ("/tiles/t2m/2026120900/0/2/1/1.png", 200),  # 4th-newest GFS cycle (latest 2026120918)
+        ("/tiles/t2m/2026120818/0/2/1/1.png", 404),  # 5th-newest: outside the window
+        ("/tiles/t2m/2024060100/0/0/0/0.png", 404),  # AWS archive run
+        ("/tiles/t2m/2026121000/0/0/0/0.png", 404),  # newer than the latest run
+        ("/tiles/gtg_edr/2026120913/1/4/3/5.png", 200),  # 6th-newest DAFS cycle
+        ("/tiles/gtg_edr/2026120912/1/4/3/5.png", 404),
+        ("/tiles/t2m/2024060101/0/0/0/0.png", 400),  # invalid cycle hour stays 400
+    ],
+)
+def test_explicit_run_window(client, url, status):
+    r = client.get(url)
+    assert r.status_code == status
+    if status == 404:
+        assert "outside the served window" in r.json()["detail"]
+        assert client.calls == []  # refused before any load / download
+        assert not (client.app_tmp / "tiles").exists()
+
+
+def test_run_window_is_configurable(client, monkeypatch):
+    from wogm import config
+
+    monkeypatch.setattr(config, "settings", config.Settings(keep_runs_gfs=1))
+    assert client.get("/tiles/t2m/2026120912/0/0/0/0.png").status_code == 404
+    assert client.get("/tiles/t2m/2026120918/0/0/0/0.png").status_code == 200
+    assert client.get("/tiles/t2m/latest/0/0/0/0.png").status_code == 200
+
+
+def test_out_of_domain_tile_needs_no_field(client):
+    r = client.get("/tiles/gtg_edr/latest/2/4/8/8.png?level=FL300")  # fhr 2, z4 x8 y8: Africa
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+    im = Image.open(io.BytesIO(r.content))
+    assert im.size == (256, 256) and im.getextrema()[3] == (0, 0)
+    assert r.headers["X-WOGM-Run"] == "2026120918"
+    assert client.calls == []
+    assert not (client.app_tmp / "tiles").exists()
+    # GFS is global: the same tile loads a field
+    assert client.get("/tiles/t2m/latest/0/4/8/8.png").status_code == 200
+    assert client.calls == [("2026120918", 0)]
+
+
+def test_upstream_busy_is_503_with_retry_after(client, monkeypatch):
+    def busy(layer, run, fhr, level=None):
+        raise app_module.limits.UpstreamBusy("NOMADS request budget (60/min) exhausted", 17)
+
+    monkeypatch.setattr(app_module, "load_field", busy)
+    r = client.get("/tiles/gtg_edr/latest/1/4/3/5.png?level=FL340")
+    assert r.status_code == 503
+    assert r.headers["Retry-After"] == "17"
+    assert "budget" in r.json()["detail"]
+
+
+def test_latest_discovery_budget_exhausted(client, monkeypatch):
+    def busy(source):
+        raise app_module.limits.UpstreamBusy("NOMADS request budget (60/min) exhausted", 9)
+
+    monkeypatch.setattr(app_module, "discover_latest_run", busy)
+    r = client.get("/api/runs/latest?source=dafs")
+    assert r.status_code == 503 and r.headers["Retry-After"] == "9"
+    # with a cached run on disk, that run is used instead
+    (client.app_tmp / "dafs" / "2026120915").mkdir(parents=True)
+    body = client.get("/api/runs/latest?source=dafs").json()
+    assert body["run"] == "2026120915" and body["from"] == "cache"

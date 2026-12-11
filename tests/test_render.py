@@ -182,14 +182,11 @@ def test_gtg_layer_masks_east_edge_only():
     assert LAYERS["t2m"].cache_name() == "t2m"
 
 
-def test_edge_mask_env_setting(monkeypatch):
-    from wogm.layers import _env_int
+def test_edge_mask_env_setting():
+    from wogm.config import from_env
 
-    monkeypatch.delenv("WOGM_GTG_EAST_EDGE_MASK", raising=False)
-    assert _env_int("WOGM_GTG_EAST_EDGE_MASK", 12) == 12
-    monkeypatch.setenv("WOGM_GTG_EAST_EDGE_MASK", "0")
-    assert _env_int("WOGM_GTG_EAST_EDGE_MASK", 12) == 0
+    assert from_env({}).gtg_east_edge_mask == 12
+    assert from_env({"WOGM_GTG_EAST_EDGE_MASK": "0"}).gtg_east_edge_mask == 0
     for bad in ("x", "-1", "500"):
-        monkeypatch.setenv("WOGM_GTG_EAST_EDGE_MASK", bad)
         with pytest.raises(ValueError):
-            _env_int("WOGM_GTG_EAST_EDGE_MASK", 12)
+            from_env({"WOGM_GTG_EAST_EDGE_MASK": bad})

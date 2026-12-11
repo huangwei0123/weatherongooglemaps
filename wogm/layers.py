@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -10,6 +9,7 @@ from typing import Any
 import matplotlib
 import numpy as np
 
+from wogm import config
 from wogm.sources import DAFS_GTG_FHRS, DAFS_IFI_FHRS, GFS_FHRS
 
 
@@ -152,22 +152,10 @@ def legend(layer: Layer, n_stops: int = 9) -> dict[str, Any]:
     return out
 
 
-def _env_int(name: str, default: int, lo: int = 0, hi: int = 200) -> int:
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return default
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
-    if not (lo <= value <= hi):
-        raise ValueError(f"{name} must be in {lo}..{hi}, got {value}")
-    return value
-
-
 # Width (grid cells, 3 km each) of the transparent strip along the DAFS GTG eastern boundary.
 # Measured band width 9-12 cells (see the gtg_edr comment); 0 disables the mask.
-GTG_EAST_EDGE_MASK_CELLS = _env_int("WOGM_GTG_EAST_EDGE_MASK", 12)
+# Set with WOGM_GTG_EAST_EDGE_MASK (default 12), parsed in wogm.config with the other settings.
+GTG_EAST_EDGE_MASK_CELLS = config.settings.gtg_east_edge_mask
 
 
 LAYERS: dict[str, Layer] = {

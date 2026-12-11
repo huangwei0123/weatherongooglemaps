@@ -389,3 +389,53 @@ Open issues / follow-ups:
 - The band is intermittent. Re-measure after DAFS changes. IFI was not examined. GTG-N (M4b) keeps 0
 - Old tiles under `data/tiles/gtg_edr/` are orphaned by the new cache dir (safe to delete; M8b pruning will handle such dirs)
 - Documenter: `/api/pireps` `metadata.window` / `windows` / `incomplete`, half-hour window design and request count, `WOGM_GTG_EAST_EDGE_MASK`, `edge_mask` in `/api/layers`, tile cache dir naming, `eccodeslib` on Linux/macOS, test count 186
+
+## M8a — Single-flight downloads and bounded upstream traffic — 2026-12-11 — DONE
+Branch: `reactivate/M8a` (from `reactivate/M5c` @ 139d6e6; uncommitted)
+Changed files:
+- `wogm/config.py` (new): frozen `Settings` read once from env: `WOGM_KEEP_RUNS_GFS=4`, `WOGM_KEEP_RUNS_DAFS=6`, `WOGM_KEEP_RUNS_GTGN=8`, `WOGM_NOMADS_PER_MIN=60`, `WOGM_AWS_PER_MIN=120`, `WOGM_MAX_CONCURRENT_DOWNLOADS=4`, and `WOGM_GTG_EAST_EDGE_MASK=12` (moved here from `layers.py`; same default and 0..200 bounds). `env_int`, `from_env(env)`, `Settings.keep_runs(source)`. Tests override by monkeypatching `config.settings`
+- `wogm/limits.py` (new): `KeyedLocks` (single-flight per key; per-key locks created/removed under a short mutex), `UpstreamBudget` (sliding 60 s window, injectable clock, raises `UpstreamBusy(retry_after)` without charging), `DownloadSlots` (BoundedSemaphore, waits up to `download_wait_s`=15 s, then `UpstreamBusy`, retry 5 s), shared `NOMADS`/`AWS`/`DOWNLOADS` + `reset()`, `budget_for_host` (`*.ncep.noaa.gov` → NOMADS, `*.amazonaws.com` → AWS), httpx request hook `charge_request` / `EVENT_HOOKS`
+- `wogm/app.py`: `get_field` takes the short `_lock` only for dict access; a miss takes the field's own `KeyedLocks` lock + a download slot, never the global lock during I/O; latest-run discovery is single-flight per source; `UpstreamBusy` → 503 + `Retry-After` (exception handler; discovery falls back to a cached local run when one exists); `tile()` validates the explicit run (400), then refuses runs outside `Source.allowed_runs(latest)` with 404 "outside the served window" before any download; tiles outside a DAFS grid return a cached transparent PNG without `get_field` (and nothing is written to disk); warning if a loaded DAFS field differs from the known grid constants; `/api/pireps` docstring now says open window 5 min, closed windows 1 h
+- `wogm/sources.py`: `Source.allowed_runs(latest, n=None)` (newest N cycle ids by cycle step)
+- `wogm/grids.py`: `KNOWN_GRIDS` (`dafs_conus`, `dafs_ak`; constants moved from `tests/conftest.py`), `tile_intersects_grid(grid, z, x, y)`, `matches_known_grid`
+- `wogm/dafs.py`: `PRODUCTS[*]["grid"]`; client carries the budget hook; timeout 60 → 30 s
+- `wogm/gfs.py`: client carries the budget hook; timeout 30 → 20 s
+- `wogm/layers.py`: edge-mask width from `config.settings.gtg_east_edge_mask` (`_env_int` removed)
+- `wogm/awc.py`: single-flight per (endpoint, params) via `KeyedLocks` (was one lock per endpoint); `pireps()` fetches its windows concurrently (`PIREP_FETCH_WORKERS=4`) through the same cached, rate-guarded `AwcClient.get` (20/min guard check-and-charge is atomic under the client lock); `incomplete` flag + warning log kept; `upstream_requests` counter under the lock; module docstring mentions closed windows cached 1 h
+- `web/overlays.js`: header mentions closed PIREP windows cached 1 h; status text "(AWC limit, newest only)" → "(a time window hit the AWC 400 cap; its oldest reports are missing)"
+- `web/main.js`: keydown comment now says Left/Right arrows or PageDown/PageUp
+- `tests/test_limits.py` (new, 13 tests): slow load of field A does not delay warm field C or cold field B (< 0.1 s, events, no sleeps); same field → one load (6 threads); failed load not cached, lock released; budget with fake clock (retry_after, refused hits not charged); host mapping; hook charges each request; gfs/dafs clients carry the hook + new timeouts; DAFS fetch stops before the range GET when NOMADS budget is exhausted; GFS `UpstreamBusy` propagates (not swallowed into RunNotFound/502); download slots cap concurrency; `get_field` uses slots; settings defaults/env/bounds/frozen; run window
+- `tests/test_app.py`: explicit-run window (GFS 4th newest 200, 5th/archive/future 404 with no load and no tile dir; DAFS 6th 200, 7th 404; invalid hour still 400); configurable window; DAFS `2/4/8/8` (fhr 2, z4 x8 y8) → 200 transparent, `load_field` not called; `UpstreamBusy` → 503 + `Retry-After`; discovery budget → 503, or the cached run. Existing tests moved to in-window runs; out-of-domain tile no longer written to disk
+- `tests/test_grids.py`: intersect true for `4/3/5`, false for `4/8/8`, plus world tile, a z7 tile fully inside, west-edge/Pacific tiles, AK across the antimeridian; brute-force check over all z2–z5 tiles (no false negatives, CONUS and AK); `matches_known_grid`
+- `tests/test_awc.py`: concurrency proof with a 4-party barrier in the transport (would time out if windows were sequential) and two simultaneous identical requests → 4 upstream GETs total; failed window → `incomplete` + warning log; window-order assertions made order-independent
+- `tests/test_render.py`: edge-mask env test now goes through `config.from_env`
+- `tests/conftest.py`: autouse fixture resets `config.settings` and the limits per test; grid attrs come from `wogm.grids.KNOWN_GRIDS`
+- `harness/PLAN.md`: M8a marked DONE with tasks ticked; Summary/Inventory/Done table refreshed (M5b `be3a936`, M5c `157e9a1`, docs `139d6e6`, 186 tests at M5c, CI green in run 48817014940, AWC fractional `age` verified)
+How to run: `uv run uvicorn wogm.app:app --port 8000`; limits via the `WOGM_*` env vars above (e.g. `WOGM_KEEP_RUNS_DAFS=12 WOGM_NOMADS_PER_MIN=30 uv run uvicorn ...`)
+Verification:
+- `uv sync --locked` → `Checked 47 packages` (no dependency change, so `uv.lock`/eccodeslib marker untouched; no Linux docker re-run needed)
+- `uv run ruff check .` → `All checks passed!`; `uv run ruff format --check .` → `39 files already formatted`
+- `uv run pytest -q` → `227 passed` (was 186)
+- `node --test tests/web/*.test.mjs` → `pass 8, fail 0`
+- Server (Git Bash, port 8000, PID 43380, stopped afterwards; `data/dafs` moved aside first and merged back after the checks):
+  - Concurrency, cold `gtg_edr` FL300 tile started in the background, then 0.15 s later a new tile of the already loaded FL340 f001 field → PASS:
+    ```
+    rep1 warm FL340 f001 5/7/11 (new tile): 200 0.041119   | rep1 cold FL300 f002 4/3/5: 200 0.420073
+    rep2 warm FL340 f001 5/8/11 (new tile): 200 0.038566   | rep2 cold FL300 f003 4/3/5: 200 0.521068
+    rep3 warm FL340 f001 5/7/12 (new tile): 200 0.028176   | rep3 cold FL300 f004 4/3/5: 200 0.445735
+    ```
+  - Empty `data/dafs`: `curl ... /tiles/gtg_edr/latest/2/4/8/8.png?level=FL300` → `200 0.507757` (time = DAFS latest-run discovery); `ls data/dafs | wc -l` → `0`; `find data/dafs -name '*.grib2' | wc -l` → `0` → PASS
+  - `curl ... /tiles/t2m/2024060100/0/0/0/0.png` → `404` `{"detail":"run 2024060100 outside the served window (4 newest GFS 0.25° runs: 2026120918..2026121012)"}`; `ls data/gfs | grep -c 2024060100` → `0` → PASS
+  - PIREPs (extra): cold `/api/pireps?bbox=20,-130,55,-60&age=2` → `0.644562` s with 4 upstream GETs in the log (M5c measured 5.4 s sequential); repeat → `0.010697` s, 4 cache hits; one single AWC call (`advisories?type=sigmet`) → `0.177196` s
+Deviations from plan:
+- Budgets are charged per HTTP request through an httpx event hook in the `gfs`/`dafs` clients (also covers latest-run HEAD probes and the CLIs), not by a single charge in `get_field`. This counts actual NOMADS/AWS hits. If AWS is exhausted, GFS answers 503 rather than falling back to NOMADS
+- Extra setting `download_wait_s` (15 s, not an env var): how long a request waits for a download slot before 503
+- `tile_intersects_grid` tests every grid point on the grid's outer ring (3 km spacing, cached per grid) inside the tile's lon/lat box, plus tile centre/corners inside the grid, instead of 16 border points per tile edge. It is exact up to a sub-cell sliver, has no lon_0+180 cut problems, and has a brute-force no-false-negative test
+- The plan's "2/4/8/8" for the grid test is read as fhr 2 + tile z4/x8/y8 (z2 cannot have x=4), so `tile_intersects_grid` is tested with `4/8/8`
+- Out-of-domain transparent tiles are not written to the tile disk cache (cheap to regenerate; saves disk)
+- `WOGM_DATA_DIR` stays in `wogm/gfs.py` (needed before config users load)
+Open issues / follow-ups:
+- The GFS window follows `latest_run_info`, which prefers a local manifest under 48 h old: here the manifest run 2026121012 was "latest", so newer upstream GFS runs were outside the window until the manifest ages out or discovery is used. Consider preferring discovery when it is newer (M8 ingest)
+- One process only; budgets and locks are not shared across uvicorn workers (as planned)
+- FastAPI's thread pool (40) can still fill with requests waiting on the same cold field or a download slot; the M8b per-client and cold-tile limits address this
+- Documenter: `wogm/config.py` settings table (all `WOGM_*` incl. the moved `WOGM_GTG_EAST_EDGE_MASK`), 503 + `Retry-After`, 404 "outside the served window", transparent out-of-domain tiles, concurrent PIREP windows; `docs/ARCHITECTURE.md:307` still quotes the old "(AWC limit, newest only)" status text; test count 227

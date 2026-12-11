@@ -1,7 +1,8 @@
 // AWC overlays: PIREPs (points with self-made SVG symbols), US SIGMET, international SIGMET and
 // G-AIRMET (polygons / lines). Data come from this server's /api/pireps and /api/advisories, which
-// cache the AWC Data API for 5 minutes. Map-library independent: the map adapter supplies
-// setFeatures(id, featureCollection) and clearFeatures(id).
+// cache the AWC Data API for 5 minutes (closed PIREP time windows, ended > 10 min ago, for 1 hour).
+// Map-library independent: the map adapter supplies setFeatures(id, featureCollection) and
+// clearFeatures(id).
 
 export const AWC_ATTRIBUTION = 'Reports: <a href="https://aviationweather.gov/">NOAA/NWS AWC</a>';
 const REFRESH_MS = 5 * 60 * 1000; // matches the server-side cache TTL
@@ -217,7 +218,8 @@ export function initOverlays({ adapter, getLevel, params, onChange }) {
       adapter.setFeatures(id, fc);
       const m = fc.metadata ?? {};
       let text = String(fc.features.length);
-      if (m.truncated) text += " (AWC limit, newest only)";
+      // truncated: some time window hit AWC's 400-report cap, so its oldest reports are missing
+      if (m.truncated) text += " (a time window hit the AWC 400 cap; its oldest reports are missing)";
       if (m.incomplete) text += " (incomplete, some time windows failed)";
       if (m.stale) text += " (stale)";
       status.set(id, text);

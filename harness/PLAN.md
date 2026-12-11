@@ -1,7 +1,8 @@
 # Re-activation plan (round 3, 2026-12-10)
 
 ## Summary
-- DONE and committed: M1/M1a (`ce4c8e1`), M2 (`2aa685e`), M2b (`f3d8934`), M3 (`43d3af9`), M4a (`0cbf84e`), M5 (`df83194`); docs `0edd59c`, round-2 evaluation `a0a1949`. 160 offline tests pass; Google mode and CI stay UNVERIFIED (no key, branch not pushed).
+- DONE and committed: M1/M1a (`ce4c8e1`), M2 (`2aa685e`), M2b (`f3d8934`), M3 (`43d3af9`), M4a (`0cbf84e`), M5 (`df83194`), M5b (`be3a936`), M5c (`157e9a1`); docs current through M5c (`139d6e6`), round-2 evaluation `a0a1949`. 186 offline tests pass at M5c (227 after M8a); CI verified green on Ubuntu + Windows (run 48817014940); Google mode stays UNVERIFIED (no key).
+- M8a DONE (generator, 2026-12-11, uncommitted on `reactivate/M8a`; see WORKLOG).
 - Pitch narrowed per the evaluation: **open, self-hosted NOAA 3 km turbulence and icing tiles (DAFS GTG, IFI, GTG-N) plus open PIREP verification of those products.** No new generic overlays; the global GFS diagnostic is proposed for dropping (Jetcalm already does it openly).
 - Order: M5b (UI fixes) → M5c (PIREP window, GTG edge mask) → M8a (single-flight + download bounds) → M8b (cache cap, per-client limits, gzip) → M6 (embeddable API) → M4b (GTG-N) → M7 (DAFS/GTG-N vs PIREP verification) → M4 (FL winds/temp) → M8 (ingest loop, container).
 - GTG-N verified read-only today: 51 EDPARM levels on the exact DAFS CONUS grid, no `.idx`, HTTP Range and multipart ranges work, so a header walk of about 15 KB indexes a file. AWC `pirep?date=` works and reaches at least 9 days back.
@@ -13,11 +14,11 @@ Re-checked 2026-12-10 against `reactivate/M5` @ `a0a1949` (clean).
 
 | Component | Tech | Deps | Runs today? | Action |
 |---|---|---|---|---|
-| `wogm/` (gfs, dafs, sources, grids, layers, render, awc, app; 1.9 k lines) | Python 3.12, uv, FastAPI 0.166 / Starlette 1.10, xarray/cfgrib/eccodes, pyproj 3.8, numpy, matplotlib, Pillow, httpx | AWS `noaa-gfs-bdp-pds`, NOMADS (GFS fallback, DAFS), AWC Data API | **Yes**: 160 tests, ruff clean, fresh clone OK (evaluator, rows 1–13) | Extend: M5c, M8a/b, M6, M4b, M7, M4, M8 |
+| `wogm/` (gfs, dafs, sources, grids, layers, render, awc, app; 1.9 k lines) | Python 3.12, uv, FastAPI 0.166 / Starlette 1.10, xarray/cfgrib/eccodes, pyproj 3.8, numpy, matplotlib, Pillow, httpx | AWS `noaa-gfs-bdp-pds`, NOMADS (GFS fallback, DAFS), AWC Data API | **Yes**: 186 tests at M5c (227 after M8a), ruff clean, fresh clone OK (evaluator, rows 1–13) | Extend: M8b, M6, M4b, M7, M4, M8 |
 | `web/` (index.html, main.js, overlays.js, style.css, img/*.svg) | ES modules; Leaflet 1.9.4 + OSM default; Google `importLibrary` optional | OSM tiles (dev only), Google Maps JS (optional key) | **Yes (Leaflet)**, interactively verified (rows 14–21); Google mode UNVERIFIED | Fix UX (M5b), add examples (M6) |
 | `tests/` (8 files, conftest blocks network) | pytest, idx/AWC fixtures | none (offline) | Yes | Extend per milestone |
-| `.github/workflows/ci.yml` | uv + ruff + pytest, Ubuntu + Windows | GitHub Actions | **UNVERIFIED** (only `main` on origin) | Needs a push (user decision 1) |
-| `docs/`, `README.md`, `CHANGELOG.md` | Markdown | – | Current through M4a; **M5 undocumented** (row 30 FAIL) | Documenter, in the M5b round |
+| `.github/workflows/ci.yml` | uv + ruff + pytest, Ubuntu + Windows | GitHub Actions | **Verified green** on Ubuntu + Windows (run 48817014940, since 157e9a1) | Keep |
+| `docs/`, `README.md`, `CHANGELOG.md` | Markdown | – | Current through M5c (`139d6e6`) | Documenter, after M8a |
 | `legacy/` (GTG Fortran, PIREP NCL, SIGWX, tile-on-demand, old front-ends) | Python 2, NCL, Fortran, C, G-WAN, jQuery 1.x | dead hosts, NCL, gfortran | No | Keep archived; `gtg.f90` only matters if the GFS diagnostic is kept (decision 3) |
 | `googlemap.key` (local, git-ignored) | text | key deleted by the user 2026-12-09 | n/a | User may delete the local file |
 | Local toolchain | uv 0.13.13, Git Bash + PowerShell, Node 26, Chrome 158 (headless/CDP), Docker 29 | no NCL/gfortran | n/a | Keep |
@@ -100,7 +101,10 @@ Conventions: Python 3.12 via `uv`; downloads only under the git-ignored `data/` 
 | M2b — ruff, CI workflow, httpx2, 404 for missing GFS runs | DONE (CI run UNVERIFIED until push) | `f3d8934` |
 | M3 — Forecast-hour slider, legend, per-layer metadata, level-aware tiles | DONE (Google UNVERIFIED) | `43d3af9` |
 | M4a — NOAA DAFS GTG v4 turbulence and IFI icing tiles (CONUS) | DONE (stretch items not done) | `0cbf84e` (docs `0edd59c`) |
-| M5 — AWC PIREPs and SIGMET / G-AIRMET overlays | DONE (Google UNVERIFIED; docs pending → M5b) | `df83194` (eval `a0a1949`) |
+| M5 — AWC PIREPs and SIGMET / G-AIRMET overlays | DONE (Google UNVERIFIED) | `df83194` (eval `a0a1949`) |
+| M5b — Overlay and slider UX fixes (front-end) | DONE | `be3a936` (docs `139d6e6`) |
+| M5c — PIREP window splitting, GTG east-edge mask | DONE ("> 400" UNVERIFIED in quiet hours) | `157e9a1` (docs `139d6e6`) |
+| M8a — Single-flight downloads, bounded upstream traffic | DONE (uncommitted) | – |
 
 Details live in `harness/WORKLOG.md`. Retired numbers: M6-old (merged into M5). The old M7 global GFS diagnostic is replaced by the new M7 below (decision 3).
 
@@ -138,16 +142,16 @@ Details live in `harness/WORKLOG.md`. Retired numbers: M6-old (merged into M5). 
   - `uv run python -c` script (in the WORKLOG): render a z4 tile containing the east edge (for example `z4 x5 y5`) at `gtg_edr` FL340 f001. The alpha of the easternmost 10 grid columns (projected back) is 0.
 - Out of scope: the bulk CSV cache; PIREP age selector in the UI.
 
-### M8a — Single-flight downloads and bounded upstream traffic
+### M8a — Single-flight downloads and bounded upstream traffic — DONE (generator, 2026-12-11; see WORKLOG)
 - Goal: one slow download no longer blocks other tiles, and no request can make the server download data outside a small window of recent runs or outside the product's domain.
 - Tasks:
-  - [ ] Create `wogm/config.py`: a frozen `Settings` read from env vars at import, overridable in tests: `WOGM_KEEP_RUNS_GFS=4`, `WOGM_KEEP_RUNS_DAFS=6`, `WOGM_KEEP_RUNS_GTGN=8`, `WOGM_NOMADS_PER_MIN=60`, `WOGM_AWS_PER_MIN=120`, `WOGM_MAX_CONCURRENT_DOWNLOADS=4`.
-  - [ ] Create `wogm/limits.py`: (a) `KeyedLocks` single-flight: one lock per field key, created and removed under a short global mutex; the in-memory LRU is only touched under that mutex, never during I/O. (b) `UpstreamBudget(host, per_min)`, a sliding window; when exhausted, raise `UpstreamBusy(retry_after)`. (c) A global `threading.BoundedSemaphore(MAX_CONCURRENT_DOWNLOADS)`.
-  - [ ] `wogm/app.py` `get_field`: use `KeyedLocks`, the budget (NOMADS for DAFS/GTG-N and the GFS fallback, AWS for GFS) and the semaphore. Map `UpstreamBusy` → **503** with a `Retry-After` header. Keep `FIELD_CACHE_BYTES`.
-  - [ ] `wogm/sources.py`: `Source.allowed_runs(latest)` returns the newest N cycle ids by cycle step (6 h GFS, 1 h DAFS). `app.tile` returns **404** "run outside the served window" for explicit runs not in that set, **before** any download. `latest` is always allowed.
-  - [ ] `wogm/grids.py`: `tile_intersects_grid(attrs_or_grid_id, z, x, y)`, computed from the known grid constants (DAFS CONUS, AK; no field needed). Project the tile's border points (for example 16 per edge) to the grid and test the overlap with `[0, Nx−1] × [0, Ny−1]`. `app.tile` returns the cached transparent PNG for non-intersecting tiles **without calling `get_field`**.
-  - [ ] Lower the per-operation upstream timeouts to 20 s (GFS) and 30 s (DAFS) in `wogm/gfs.py` / `wogm/dafs.py` (currently 30 / 60 s), unless the WORKLOG shows the old values are needed.
-  - [ ] Tests: `tests/test_limits.py` (two threads on different keys run concurrently: a slow monkeypatched `load_field` for key A does not delay key B, asserted with a < 0.1 s bound and an event; the same key collapses to one load; the budget raises after N calls in a fake clock; the semaphore caps concurrency). `tests/test_app.py`: an explicit GFS run older than 4 cycles → 404 and `load_field` not called; the DAFS tile `2/4/8/8` → 200 transparent, `load_field` not called; `UpstreamBusy` → 503 + `Retry-After`. `tests/test_grids.py`: intersect true for `4/3/5`, false for `2/4/8/8` and `4/8/8`.
+  - [x] Create `wogm/config.py`: a frozen `Settings` read from env vars at import, overridable in tests: `WOGM_KEEP_RUNS_GFS=4`, `WOGM_KEEP_RUNS_DAFS=6`, `WOGM_KEEP_RUNS_GTGN=8`, `WOGM_NOMADS_PER_MIN=60`, `WOGM_AWS_PER_MIN=120`, `WOGM_MAX_CONCURRENT_DOWNLOADS=4`.
+  - [x] Create `wogm/limits.py`: (a) `KeyedLocks` single-flight: one lock per field key, created and removed under a short global mutex; the in-memory LRU is only touched under that mutex, never during I/O. (b) `UpstreamBudget(host, per_min)`, a sliding window; when exhausted, raise `UpstreamBusy(retry_after)`. (c) A global `threading.BoundedSemaphore(MAX_CONCURRENT_DOWNLOADS)`.
+  - [x] `wogm/app.py` `get_field`: use `KeyedLocks`, the budget (NOMADS for DAFS/GTG-N and the GFS fallback, AWS for GFS) and the semaphore. Map `UpstreamBusy` → **503** with a `Retry-After` header. Keep `FIELD_CACHE_BYTES`.
+  - [x] `wogm/sources.py`: `Source.allowed_runs(latest)` returns the newest N cycle ids by cycle step (6 h GFS, 1 h DAFS). `app.tile` returns **404** "run outside the served window" for explicit runs not in that set, **before** any download. `latest` is always allowed.
+  - [x] `wogm/grids.py`: `tile_intersects_grid(attrs_or_grid_id, z, x, y)`, computed from the known grid constants (DAFS CONUS, AK; no field needed). Project the tile's border points (for example 16 per edge) to the grid and test the overlap with `[0, Nx−1] × [0, Ny−1]`. `app.tile` returns the cached transparent PNG for non-intersecting tiles **without calling `get_field`**.
+  - [x] Lower the per-operation upstream timeouts to 20 s (GFS) and 30 s (DAFS) in `wogm/gfs.py` / `wogm/dafs.py` (currently 30 / 60 s), unless the WORKLOG shows the old values are needed.
+  - [x] Tests: `tests/test_limits.py` (two threads on different keys run concurrently: a slow monkeypatched `load_field` for key A does not delay key B, asserted with a < 0.1 s bound and an event; the same key collapses to one load; the budget raises after N calls in a fake clock; the semaphore caps concurrency). `tests/test_app.py`: an explicit GFS run older than 4 cycles → 404 and `load_field` not called; the DAFS tile `2/4/8/8` → 200 transparent, `load_field` not called; `UpstreamBusy` → 503 + `Retry-After`. `tests/test_grids.py`: intersect true for `4/3/5`, false for `2/4/8/8` and `4/8/8`.
 - Acceptance criteria:
   - With the server running: start a cold `gtg_edr` FL300 tile request in the background, and 0.15 s later request a new tile of an already-loaded field. The second request takes < 0.1 s (`curl -w "%{time_total}"`; 3 repetitions in the WORKLOG).
   - `rm -rf data/dafs; curl -s -o /dev/null -w "%{http_code}\n" "http://127.0.0.1:8000/tiles/gtg_edr/latest/2/4/8/8.png?level=FL300"` prints `200`, and `ls data/dafs 2>/dev/null | wc -l` prints `0` (or the dir only holds the latest-run discovery, with no `.grib2`: `find data/dafs -name '*.grib2' | wc -l` → `0`).
@@ -245,7 +249,7 @@ Details live in `harness/WORKLOG.md`. Retired numbers: M6-old (merged into M5). 
 ### Could not verify (this round)
 - The GTG-N retention policy (only the listing was seen: about 1 day). Whether the record order and count (51) are stable across files: only `t2300z` 2026-12-10 was walked. Whether GTG-N exists on AWS.
 - Whether the NOMADS 120 hits/min limit is still current (the notice dates from 2021) and what blocking it triggers.
-- Whether AWC `pirep` accepts fractional `age` for 30-min windows (only `age=1` with `date` was tested). The exact PIREP history depth (≥ 9 days and < 30 days observed; 204 for 2026-11-10).
+- ~~Whether AWC `pirep` accepts fractional `age`~~: verified in M5c (2026-12-11), `age=0.5` with `date` works and is in use. The exact PIREP history depth (≥ 9 days and < 30 days observed; 204 for 2026-11-10).
 - The time span of `aircraftreports.cache.csv.gz`.
 - Whether the DAFS GTG eastern-edge band is persistent: it was seen by the evaluator in 2 runs/levels and is absent in the one GTG-N field checked.
 - MapLibre's CORS behaviour for raster tiles (to be shown in M6), Google Maps mode, and the CI run.
