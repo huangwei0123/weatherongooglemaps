@@ -1,3 +1,169 @@
+# Evaluation (round 2, 2026-12-10)
+
+Scope: branch `reactivate/M5` at `df83194` (M2, M2b, M3, M4a, M5), working tree clean. README/docs are current through M4a; M5 is documented only in `harness/WORKLOG.md`.
+Web sources were checked on **2026-12-10**. "Live" means HTTP 200 from a generic-UA `curl -L` probe that day, unless noted otherwise.
+Where a row says "(round 1)", the details come from the round-1 evaluation and only liveness was re-probed.
+
+## Verdict
+
+Worth continuing, for developers, self-hosters and aviation-weather researchers. As of 2026-12-10, no free or open product serves NOAA's 3 km **GTG turbulence and IFI icing as XYZ tiles**, and that is the project's one clear differentiator. The only tile/raster APIs for turbulence or icing are commercial (The Weather Company GTG3 Tiler, Meteomatics, Tomorrow.io WAFS premium). AWC offers no tile or WMS endpoint for GTG/IFI.
+Other parts are no longer unique. NOAA's own ArcGIS service already serves PIREPs, SIGMETs, G-AIRMETs and CWAs as WMS and CORS-enabled GeoJSON. The MIT project **Jetcalm** (started 2026-11-23) already publishes free global GFS/WAFS turbulence grids with automated PIREP verification, which erodes the planned M7.
+The build is healthy: 160 offline tests, ruff, a fresh clone and every README example pass, and the UI works interactively. Biggest gaps: the server is **not safe to expose** (a global download lock, unbounded run/cache downloads) and **not yet embeddable** (no CORS, no TileJSON), and M5 is undocumented.
+
+## Similar products
+
+Legend: Y = yes (sourced), – = not offered / not found in the cited source, ? = not verified, P = planned. "Hazard tiles?" = turbulence/icing (or advisories) delivered as XYZ/WMS/tile API.
+All URLs below were checked on 2026-12-10.
+
+### A. Turbulence/icing as a tile or grid API (the question for the new positioning)
+
+| Product (live?) | Audience | Turb | Ice | Advisories / PIREP | Delivery | Coverage / res. | Pricing / access | OSS | Sources |
+|---|---|---|---|---|---|---|---|---|---|
+| **aviationweather.gov Data API** (live) | Devs | – | – | Y: PIREP, SIGMET, G-AIRMET, CWA, TCF (JSON/GeoJSON/XML) | REST only. **No gridded, image, tile or WMS endpoint** for GTG/IFI. "Cross-origin resource sharing is not permitted". 100 req/min, 400 entries max. Bulk cache files (e.g. `aircraftreports.cache.csv.gz`, updated each minute; probe 200) | US + worldwide SIGMET | Free | No | https://aviationweather.gov/data/api/ , https://aviationweather.gov/data/cache/aircraftreports.cache.csv.gz |
+| **NOAA ArcGIS `aviation/awc_aviation_weather` MapServer** (live; **new to this table**) | GIS devs | Y (PIREP turbulence intensity/type only) | Y (PIREP icing only) | Y: PIREPs, CONUS SIGMET, International SIGMET, G-AIRMET, CWA, TCF, METAR/TAF | **WMS 1.3.0** (capabilities list CRS:84/EPSG:4326), ArcGIS export (PNG), query → GeoJSON/PBF. My probe got `Access-Control-Allow-Origin` echoed on the GeoJSON query. Updates every 10 min. **No GTG/IFI layer** | US/world | Free | No | https://mapservices.weather.noaa.gov/vector/rest/services/aviation/awc_aviation_weather/MapServer , https://mapservices.weather.noaa.gov/vector/services/aviation/awc_aviation_weather/MapServer/WMSServer?request=GetCapabilities&service=WMS |
+| NOAA `raster` map services (live) | GIS devs | – | – | – | Folders: air_quality, climate, hazards, NDFD, obs, outlooks, precip, snow. Nothing aviation-specific at the top level | – | Free | No | https://mapservices.weather.noaa.gov/raster/rest/services |
+| **NOMADS DAFS GTG v4 / IFI v2** (live; `dafs.20261209`, `dafs.20261210` only) | Devs | Y (EDR, CAT, MWT, CIT, 51 levels) | Y (prob, SLD, severity) | – | Raw GRIB2 + idx (no tiles) | CONUS 3 km (+AK IFI), f000–f018 hourly | Free | Public data | https://nomads.ncep.noaa.gov/pub/data/nccf/com/dafs/prod/ |
+| **NOMADS GTG-N nowcast** (live; **new**) | Devs | Y (GTG nowcast) | – | – | Raw GRIB2 `gtgn.tHHMMz.3km.grib2`, about 28 MB each, every 15 min. No `.idx` listed | CONUS 3 km | Free | Public data | https://nomads.ncep.noaa.gov/pub/data/nccf/com/gtgn/prod/ , https://testbed.aviationweather.gov/gtgn/ |
+| **GribStream: NOAA DAFS GTG** (live; **new**) | Devs | Y (CATEDR, CITEDR, EDPARM, MWTURB, MXEDPRM) | – (on this page) | – | Data/Catalog API (JSON selectors, OpenAPI). Page does not mention tiles or PNG | "3 km CONUS GTG feed mirrored from NOMADS", 3-day archive | Not stated on the page. Third-party listings mention a free tier and "Pro Plan Starting at $9.90 Per Month" (unverified) | No | https://gribstream.com/models/dafsgtg , https://g2.com/products/gribstream/pricing |
+| **The Weather Company GTG3 Turbulence Forecast** (live; **new**) | Airline / enterprise | Y (0–7 scale, FL010–FL500) | – (icing is in other TWC aviation packages) | – | **Tiler: 256×256 raster tiles (JSON-encoded)**; Featurizer: GeoJSON polygons/lines, tiled or native | Global 13 km, hourly to 3 days, refreshed every 6 h | API key, commercial (price not stated) | No | https://developer.weather.com/docs/openapi/gtg3-turbulence-forecast-2-0 , https://developer.weather.com/docs/aviation-enroute |
+| **Meteomatics** (live) | Enterprise | Y (EDR, global, FL10–FL500) | Y | ? | Weather API (WMS not re-verified this round) | Global | Commercial; free-tier access to EDR not verified | No | https://www.meteomatics.com/en/api/available-parameters/weather-parameter/derived-weather-parameters-turbulence/ , https://www.meteomatics.com/en/aviation-industry/ |
+| **Tomorrow.io** (live) | Enterprise | Y (WAFS EDR, "premium layer") | Y (WAFS icing) | Y (SIGMET layers in the Aviation Suite) | Weather Maps API tiles. Whether WAFS layers are exposed as tiles was not verified | Global | Premium: contact sales | No | https://support.tomorrow.io/hc/en-us/articles/16463183817876-WAFS-Data-Aviation-Premium-Layer , https://support.tomorrow.io/hc/en-us/articles/38328817932692-Aviation-Suite-Overview , https://docs.tomorrow.io/reference/get-map-tile |
+| **Xweather Raster Maps** (live) | Enterprise | – | – | – | Raster tiles. The layer list has **no** turbulence, icing, SIGMET, AIRMET or PIREP layer (closest: `fjet-stream` 250 mb) | Global | Paid | No | https://www.xweather.com/docs/maps/layers |
+| **OpenWeatherMap / MapTiler Weather / Google Weather maps** (all live) | Web devs | – | – | – | XYZ tiles / SDK / `ImageMapType` (round 1) | Global | Free tiers (round 1) | MapTiler SDK on npm | https://openweathermap.org/api/weather-map-2 , https://docs.maptiler.com/sdk-js/modules/weather/ , https://developers.google.com/maps/documentation/weather/weather-map |
+| **SkyLink API** (live; **new**) | Devs | – | – | Y: PIREP, AIRMET/SIGMET, winds aloft as JSON | REST via RapidAPI | US / global SIGMET | "Free Trial by application" | Client samples MIT | https://github.com/SkyLink-API/aviation-weather-api |
+| **SkyPath** (live; **new**) | Airlines, pilots | Y (observed + ADS-B + EDR + nowcast) | – | Y (turbulence PIREPs) | App, REST API and Web SDK | Global | Not found | No | https://skypath.io/ , https://docs.skypath.io/docs/ , https://apps.apple.com/us/app/id1504870778 |
+
+### B. Map viewers (general and aviation)
+
+| Product (live?) | Audience | Turb | Ice | SIGWX / adv. | PIREP | Aloft | Data | Map tech | Time anim. | Pricing | OSS | Sources |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| **Windy.com** (live) | Public, GA pilots | Y | Y | ? | ? | Y | "Flight dangers" layer (icing + turbulence + thunderstorms) on ECMWF 9 km, **free to all users**, level slider (default FL300) | Web map | Timeline | Free site + Premium. Map Forecast API has no turbulence layer (round 1) | No | https://www.windy.com/articles/43928 , https://www.windy.com/articles/43927 , https://api.windy.com/map-forecast/pricing |
+| Ventusky, Zoom Earth, earth.nullschool, RainViewer, MSN maps, meteoblue (all live) | Public | meteoblue only (round 1) | meteoblue only | meteoblue SIGMET | – | nullschool, Ventusky | see round 1 | – | Y | Free / premium (round 1) | nullschool old code MIT | https://www.ventusky.com/ , https://zoom.earth/ , https://earth.nullschool.net/about , https://www.rainviewer.com/api.html , https://www.msn.com/en-us/weather/maps , https://www.meteoblue.com/en/weather/maps |
+| **AWC GFA** (live) | US pilots | Y (GTG EDR) | Y | Y | Y | Y | NWS/AWC | Web map | Y | Free | No | https://aviationweather.gov/gfa/ , https://aviationweather.gov/gfa/help/?page=turb |
+| **AWC WAFS / SigWx** (live; `/wifs/faq.html` cited in round 1 now 404, `/wifs/` 200) | Intl ops | Y (global) | Y (global) | Y | – | Y | WAFC | Web map + static display PNGs | Y | Display free; grids via WIFS account | No | https://aviationweather.gov/wafs/ , https://aviationweather.gov/sigwx/help.html , https://aviationweather.gov/wifs/ |
+| **Jetcalm** (live; **new**, repo created 2026-11-23) | Airline passengers | Y (global, 0.5°) | – | – | Y ("turbulence tracker", last 3 h of PIREPs) | – | WAFS display PNGs decoded back to EDR (6–48 h) + GFS 0.5° Ellrod TI1 quantile-mapped to WAFS (54–120 h) | Static files on GitHub Pages (custom byte grid, **not** XYZ PNG) | Hourly builds | Free | **Yes: MIT** (`JuicyPasta/jetcalm-data`), with **automated PIREP verification every 6 h** | https://github.com/JuicyPasta/jetcalm-data , https://jetcalm.app/turbulence-map/ |
+| **Turbli** (live) | Passengers | Y (GTG + Met Office) | – | – | – | Y | NOAA GTG, UKMO, GFS | Web map | ? | Free + paid app (round 1) | No | https://www.turbli.com/ |
+| **ForeFlight** (live) | Pilots (EFB) | Y (US on **NOAA DAFS 3 km**) | Y | ? | ? | Y | DAFS + vendor | Native app | Y | Paid (Essential+) | No | https://foreflight.com/enhancements/enhanced-us-icing-turbulence-map-layers |
+| **Flightradar24** (live; **new**) | Enthusiasts, business | Y (in-cloud turbulence, CAT) | Y | ? | – | – | Not named in the snippet | Web map | 3-h blocks to 36 h | **Business** subscription (free for ADS-B feeders). Blog returned 403 to the fetcher, so this comes from a search snippet | No | https://www.flightradar24.com/blog/inside-flightradar24/new-icing-and-turbulence-forecast-layers-now-available-on-flightradar24-com/ |
+| SkyVector, Garmin Pilot (live) | GA pilots | – / ? | – / ? | Y | Y (Garmin) | ? | FAA/NWS | Chart tiles / native | ? | Free / paid (round 1). Round-1 Garmin product URL `garmin.com/en-US/p/pilot-app` now 404; App Store listing 200 | No | https://skyvector.com/ , https://apps.apple.com/us/app/garmin-pilot/id340917615 |
+
+### C. Open-source projects (GitHub search `gh search repos`, 2026-12-10)
+
+| Project | What it does | License | Last push | Aviation layers | Source |
+|---|---|---|---|---|---|
+| **`JuicyPasta/jetcalm-data`** (new) | Hourly GitHub Actions: WAFS images + GFS → global 0.5° turbulence byte grids; PIREP scoring every 6 h, published in `docs/verification.md` (e.g. 2026-11-25: 2694 reports matched, 53 % agreed) | MIT | 2026-12-10 | Turbulence (global), PIREPs | https://github.com/JuicyPasta/jetcalm-data |
+| `Ox29Ba/serenair-meteo` (new) | GFS 0.5° → shear/jet/CAPE/gust as 30°×30° binary tiles, every 6 h | none stated | 2026-12-10 | Turbulence proxies | https://github.com/Ox29Ba/serenair-meteo |
+| `cyanheads/aviation-weather-mcp-server` (new) | AWC METAR/TAF/PIREP/SIGMET/CWA via MCP (text/JSON, no map) | Apache-2.0 | 2026-12-06 | PIREP, SIGMET | https://github.com/cyanheads/aviation-weather-mcp-server |
+| `danielgutfrajnd-cmd/gtg-proxy` | "GTG turbulence proxy", 20 KB repo, README one line | none | 2026-01-05 | ? | https://github.com/danielgutfrajnd-cmd/gtg-proxy |
+| `open-meteo/weather-map-layer`, `weatherlayers/weatherlayers-gl`, `developmentseed/titiler`, `blaylockbk/Herbie`, `cambecc/earth` | As round 1 (all live) | GPL-2.0 / MPL-2.0 / MIT / MIT / MIT | – | – | https://github.com/open-meteo/weather-map-layer , https://github.com/weatherlayers/weatherlayers-gl , https://github.com/developmentseed/titiler , https://github.com/blaylockbk/Herbie , https://github.com/cambecc/earth |
+| Searched, none found | "dafs gtg", "turbulence tiles", "nomads tiles", "grib tile server", "icing turbulence map", "graphical turbulence guidance": **no open project serving DAFS GTG/IFI as XYZ tiles** | – | – | – | (GitHub search 2026-12-10) |
+
+### This project
+
+| Product | Audience | Turb | Ice | Adv. | PIREP | Aloft | Delivery | Coverage | Time | Pricing | OSS |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| **wogm (`reactivate/M5` @ df83194)** | Devs, self-hosters, aviation-wx researchers | **Y: DAFS GTG v4 EDR, FL010–FL450** | **Y: DAFS IFI prob + severity, FL010–FL300** | Y (US SIGMET, intl SIGMET, G-AIRMET as GeoJSON) | Y (GeoJSON, ±2000 ft FL filter; 400 cap) | P (M4) | **XYZ PNG z0–7** + JSON legends + GeoJSON; Leaflet/OSM default, Google optional (unverified). No CORS, no TileJSON | CONUS 3 km (DAFS), global 0.25° (GFS t2m) | Slider f000–f018 hourly (DAFS), f000–f048 3-hourly (GFS) | Free, self-host | **Yes, MIT** |
+
+## Differentiation
+
+**Re-verified answer to the key question.** No free or open product or API found on 2026-12-10 offers GTG or IFI (or any turbulence/icing grid) as **XYZ tiles or a tile API**:
+- AWC: the Data API has no gridded/image/tile/WMS endpoints and forbids CORS (https://aviationweather.gov/data/api/). The NOAA ArcGIS AWC service has WMS, but only for PIREPs, SIGMETs, G-AIRMETs, CWAs, TCF and METAR/TAF; it has no GTG or IFI layer (https://mapservices.weather.noaa.gov/vector/rest/services/aviation/awc_aviation_weather/MapServer). The GFA and WAFS pages are displays. Jetcalm's README shows the WAFS display draws from static `…_m.png` images, not a tile service (https://github.com/JuicyPasta/jetcalm-data).
+- Commercial tile/raster APIs for turbulence exist: TWC GTG3 Tiler (https://developer.weather.com/docs/openapi/gtg3-turbulence-forecast-2-0), Meteomatics EDR, and Tomorrow.io's WAFS premium layer.
+- Free grids exist only as raw GRIB2 (NOMADS DAFS, GTG-N), a point/JSON API (GribStream, pricing unclear), or a custom global byte grid (Jetcalm).
+
+**What already exists for free and is duplicated here:**
+- *PIREP + SIGMET/G-AIRMET overlays (M5):* the AWC GFA shows them (https://aviationweather.gov/gfa/). NOAA's ArcGIS service serves them as WMS plus CORS-enabled GeoJSON (probe 2026-12-10), so any MapLibre/Leaflet/OpenLayers developer can overlay them without this server. wogm's added value here is small: FL filtering, hazard categorisation, caching and stale fallback.
+- *Turbulence/icing display:* AWC GFA, Windy "Flight dangers" (free, ECMWF, https://www.windy.com/articles/43928), ForeFlight (DAFS), Flightradar24 Business, Turbli, Jetcalm.
+- *Global GFS-derived turbulence plus PIREP verification (planned M7):* **Jetcalm already does this openly** (MIT). It computes GFS Ellrod TI1 calibrated to WAFS and publishes automated PIREP scores every 6 h (https://github.com/JuicyPasta/jetcalm-data). M7 as written would duplicate it at lower maturity.
+- *2 m temperature:* everyone (round 1).
+
+**Where wogm can still win:**
+1. **CONUS DAFS GTG + IFI as standard XYZ tiles, self-hosted, MIT.** This is the one capability nobody offers for free (see above). It is also the source ForeFlight switched to in 2026 (https://foreflight.com/enhancements/enhanced-us-icing-turbulence-map-layers). Icing in particular has no open tile equivalent anywhere: Jetcalm and TWC GTG3 are turbulence-only.
+2. **Verification of the official 3 km products against PIREPs** (DAFS GTG and IFI, by flight level and hour, over CONUS). Jetcalm verifies its own 0.5° WAFS/GFS product; nobody publishes open DAFS GTG/IFI-vs-PIREP scores. wogm already has the parts: DAFS ingest, the PIREP client and the FL matcher.
+3. **Developer ergonomics:** a single `uv run` service, per-layer JSON legends, layer/level/fhr metadata and a provider-neutral front-end. This only pays off once the API is actually embeddable: CORS, TileJSON, examples for MapLibre/OpenLayers.
+4. **New free data not yet tiled by anyone:** GTG-N 15-minute 3 km nowcast on NOMADS (https://nomads.ncep.noaa.gov/pub/data/nccf/com/gtgn/prod/).
+
+**Where it cannot win:** consumer UX (Windy, Flightradar24); passenger turbulence apps (Turbli, Jetcalm, SkyPath); authoritative briefing (AWC, ForeFlight, Garmin); global turbulence coverage of WAFS quality (WAFS grids need WIFS; Jetcalm already decodes the display); and PIREP/SIGMET-only overlays (NOAA WMS).
+
+**Recommendation:** re-activation remains worth it, but **narrow the pitch** to "open, self-hosted NOAA 3 km turbulence and icing tiles (GTG, IFI, GTG-N) plus PIREP verification of those products". Drop or shrink the global GFS-diagnostic M7, or reframe it as a benchmark against Jetcalm's open method. Do not invest in more generic overlays. Before showing it publicly, fix the exposure risks and add CORS/TileJSON so developers can actually embed it.
+
+## Build check
+
+Machine: Windows 11, uv 0.13.13, Node 26.13.1, Chrome 158 (headless). The README says port 8000; per instructions I ran the **same command on port 8001** from a **fresh clone of `df83194`** in the scratchpad, with an empty `data/`. That one server (PID tree 23588 → 37160) and one headless Chrome (PID 15752, fresh `--user-data-dir`) were the only processes I started, and both were stopped by PID afterwards. Nothing was listening on 8000/8001 before.
+
+| # | Step | Result | Evidence |
+|---|---|---|---|
+| 1 | Prerequisite uv | PASS | `uv 0.13.13 (f213d1e48 2026-12-04 x86_64-pc-windows-msvc)` |
+| 2 | `uv sync` (README) and `uv sync --locked` (working tree) | PASS | `Resolved 48 packages … Checked 47 packages`, exit 0 (both) |
+| 3 | `uv run ruff check .` / `ruff format --check .` | PASS | `All checks passed!` / `34 files already formatted` |
+| 4 | `uv run pytest -q` | PASS | `160 passed in 3.18s` |
+| 5 | Fresh clone → `uv sync --locked` → `uv run --offline pytest -q` with `HTTP(S)_PROXY=http://127.0.0.1:9` | PASS | sync exit 0; `160 passed in 5.00s`. `git ls-files --eol`: 362 `i/lf`, 7 `i/-text`, 1 `i/none`, no CRLF |
+| 6 | `uv run uvicorn wogm.app:app --port 8001` | PASS (port 8001) | `Uvicorn running on http://127.0.0.1:8001` (default bind 127.0.0.1) |
+| 7 | README API examples | PASS | `/api/layers`: 4 layers (t2m 17 fhrs α0.6; gtg_edr 45 levels f0–18 α0.7; ifi_prob/ifi_sev 30 levels f1–18 α0.7). `/api/runs/latest?source=dafs` → `2026121022` (discovery, 0.63 s); `?source=gfs` → `2026121018` |
+| 8 | README tile example `/tiles/gtg_edr/latest/1/4/3/5.png?level=FL340` (cold) | PASS | `200 image/png 1.06 s`, alpha `(0, 255)`, 6180 px ≥ light |
+| 9 | DAFS rules | PASS | Out-of-domain 4/8/8 → 200, alpha `(0, 0)`. `ifi_prob` f000 → 404 `{"detail":…}`. `ifi_prob`/`ifi_sev` f001 FL100 → 200 (4140/4167 px). `t2m` f024 → 200 (1.75 s cold). Old DAFS run `2026120100` → 404 "not found on NOMADS". Future GFS `2030010100` → 404 |
+| 10 | Static, config, docs | PASS (nit) | `/`, `/main.js`, `/overlays.js`, `/style.css`, `/img/pirep-turb-severe.svg`, `/docs`, `/openapi.json` → 200; `/config.js` stub with `MAP_PROVIDER: ""`; `/favicon.ico` 404 |
+| 11 | M5 API (WORKLOG "How to run"; not in README) | PASS | `/api/pireps?bbox=20,-130,55,-60&age=2` → 200, 400 features, `truncated: true`, 0.39 s; repeat `/api/pireps` → `cached: true`, 0.01 s; `?fl=FL340` → 71. `/api/advisories?type=sigmet|isigmet|gairmet` → 3 / 153 / 44 features; repeat isigmet cached |
+| 12 | One upstream request per endpoint per 5 min | PASS | Server log: one `AWC upstream GET` per endpoint, then `AWC cache hit … (age 1 s)` lines |
+| 13 | Input validation | PASS | `bbox=1,2,3` → 400; `age=99` → 400; `age=abc` → 422; `fl=FL9999` → 400; `bbox=nan,…` → 400; `type=metar` → 400; `/tiles/..%2f..%2fx/…` → 404; `?level=../../` → 404 "level not available" |
+| 14 | UI initial load (CDP, 1400×900) `?layer=gtg_edr&level=FL340&fhr=1` | PASS | Panel "DAFS run 2026-12-10 22Z", f001, "Valid Thu 2026-12-10 23:00 UTC", opacity 70 %, binned legend, DAFS attribution. No JS exceptions; only console line is the config stub warning |
+| 15 | Drag forecast slider (real mouse events) | PASS (with issue) | f001 → f013, URL `fhr=13`, valid time updated. **Each intermediate hour requested tiles** (f2, 3, 5–10, 12, 13). The browser aborted 56 tiles per hour, but **the server still downloaded each field**: after the session, `data/dafs/2026121022/` held `gtg_EDPARM_FL340_f001…f016` (≈1.06 MB each). There is no debounce |
+| 16 | Arrow keys | PASS | Slider focused: ArrowRight → f014 (native). After clicking the map: →, →, ← → f015. 30× ← clamps at f000, then PageUp → f001 |
+| 17 | Opacity slider | PASS | 20 % → tile layer `style.opacity = 0.2` |
+| 18 | Layer switching | PASS (with issues) | gtg FL340 → ifi_prob FL100 (FL340 not offered) → t2m (level row hidden, GFS run, GFS attribution) → ifi_sev → gtg_edr (**stays on FL100**, not its default FL340). **Opacity is kept at 20 % across all switches** (not reset to the layer `alpha`). **Valid time drifts**: gtg f001 (valid 23:00Z, DAFS 22Z run) → t2m f000 (valid 18:00Z, GFS 18Z run), because the fhr index is kept, not the valid time |
+| 19 | Level change | PASS | FL300 → URL `level=FL300`, new tiles |
+| 20 | Overlay toggles (real clicks) | PASS | PIREPs → 237 icons + 163 dots, "PIREPs 400 (AWC limit, newest only)", AWC attribution added. FL filter → 71 (51 icons + 20 dots), `flfilter=1`. SIGMET/Intl/G-AIRMET → "SIGMET 3 · Intl SIGMET 153 · G-AIRMET 44". Untick PIREPs + switch to t2m keeps the advisories; `flfilter=1` stays in the URL although the filter is disabled (nit). Reload with `?overlays=pireps,sigmet,gairmet` restores the toggles |
+| 21 | Popups | PASS (with issue) | A real click on a marker opens "PIREP · B738 · FL330 / Observed … / Turbulence LGT CONT CAT FL330–FL350 / raw". Popups of markers next to the panel overlap it by only 4–5 % (popup centre still visible, close button at the panel edge). The real problem is **markers hidden under the panel and unclickable**: 2 at 1400×900, **29 at 1280×720**, **65 at 390×844**. The panel is 441×386 px (14–18 % of the screen; 48 % on a phone) and cannot be collapsed. On a phone the disclaimer overlaps the attribution |
+| 22 | Known issue: PIREP vs GTG colours | CONFIRMED | Screenshot: GTG legend light-blue/yellow/**orange = severe**/magenta. PIREP icons green/**orange = moderate**/red. Dense PIREP icons (22 px) also hide the GTG field they are meant to verify |
+| 23 | Known issue: field-cache lock blocks during downloads | CONFIRMED | A new tile of an already-loaded GTG field normally takes 0.025–0.031 s. Started 0.15 s after a cold download, it took **0.62 / 0.62 / 0.55 s** (three runs), finishing together with the cold request (0.70–0.78 s). `get_field` holds the global `_lock` across `load_field`, and upstream timeouts are 30 s (GFS) / 60 s (DAFS) per operation |
+| 24 | Known issue: out-of-domain tiles still load the DAFS field | CONFIRMED | `/tiles/gtg_edr/latest/2/4/8/8.png?level=FL300` (Africa) → 200 transparent in 0.48 s, and `gtg_EDPARM_FL300_f002.grib2` (1,063,504 B) was downloaded |
+| 25 | Known issue: 400-PIREP cap | CONFIRMED | 2 h CONUS request: 400 reports spanning only 22:04–23:37Z (≈93 of 120 min). AWC's bulk `aircraftreports.cache.csv.gz` (updated each minute) is reachable (200); Jetcalm splits windows to stay under the cap |
+| 26 | Google Maps mode | **UNVERIFIED** | No key. Code review only: `Data` layers, shared `InfoWindow`, attribution control; `dashArray` is not supported by `Data` (G-AIRMET dashes lost) |
+| 27 | CI on GitHub | **UNVERIFIED** | `git ls-remote --heads origin` lists only `main`; `gh run list` is empty (branch never pushed) |
+| 28 | Arbitrary historic run download | PASS (works) / security finding | `/tiles/t2m/2024060100/0/0/0/0.png` → 200 in 0.84 s and created `data/gfs/2024060100/` |
+| 29 | Secrets scan | PASS (note) | `git grep -E "AIza[0-9A-Za-z_-]{35}"` at HEAD and in the working tree incl. untracked → exit 1. No key pattern in any commit `e07fcfc..HEAD`. No `private_key`/PEM/`ghp_`/`sk-` hits outside the round-1 prose. No tracked `.key`/`.env`/`config.local.js`/`.pem`. `googlemap.key` is still on disk locally (git-ignored, 41 B); `web/config.local.js` absent |
+| 30 | README/docs current | **FAIL (doc gap, as expected)** | README feature row "Live PIREPs + SIGMET … overlays (M5) — Planned"; "Offline test suite (123 tests)" (actual 160); `/api/pireps`, `/api/advisories`, `?overlays=`/`flfilter=` and `.gitattributes` are undocumented; README row "slider/keys not exercised interactively" is now verified (rows 15–16). `docs/DEVELOPMENT.md` "123 tests"; `docs/DATA_SOURCES.md` "planned M5" ×4; `docs/LEGACY.md` "PIREPs + verification — Not started"; `CHANGELOG.md` lists M5 as planned |
+
+**Summary (30 checks): 23 PASS (one on substitute port 8001; 6 of them with issues or notes: rows 10, 15, 18, 21, 28, 29), 4 generator-reported issues CONFIRMED (rows 22–25), 1 FAIL (row 30, the M5 docs gap: a doc issue, not a build failure), 2 UNVERIFIED (Google mode, CI).** Everything runnable without a key works as the WORKLOG describes.
+
+**Additional findings (not reported by the generator):**
+- **GTG eastern-boundary artifact.** In the DAFS 22Z f001 FL340 field the easternmost columns are ≥ light (EDR ≥ 0.15) at 45 % (col −1), 31 % (−6) and 9 % (−10), against 1–4 % from col −15 inward. This shows as a thin light-blue line off Nova Scotia (UI screenshot). FL300: 39 % at the edge vs 8–14 % inside. At f010 the effect is gone. It is likely an upstream boundary effect, so consider masking about 10 edge cells.
+- **No CORS headers** on `/api/*` or `/tiles/*`, and no `Cache-Control` on `/api/pireps`/`/api/advisories`. Tiles work in `<img>`-based Leaflet from any origin. GeoJSON from another origin is blocked. MapLibre GL raster sources normally also need CORS because tiles become WebGL textures (not tested).
+- **No gzip:** `/api/pireps` sends 231 KB of uncompressed JSON per request.
+
+**Security posture for an eventual public deployment (findings only):**
+1. **Unbounded upstream downloads (high).** Any well-formed `run` is accepted. One request per (run, fhr, level) costs about 1 MB of upstream traffic plus disk. GFS runs come from AWS's multi-year archive (2024 run verified). DAFS has about 48 hourly runs × (19 fhrs × 45 GTG levels + 2 × 18 × 30 IFI) ≈ 93,000 records ≈ 90 GB inside NOMADS's 2-day window. NOMADS throttles heavy clients (PLAN risk "NOMADS throttling"), so abuse would get the host's IP blocked for every user.
+2. **Unbounded disk tile cache (high).** z0–z7 is 21,845 tiles per (layer, run, fhr, level), and there is no pruning. Expired runs are kept forever.
+3. **Global lock → trivial DoS (high).** Every field download holds one process-wide lock (row 23) for up to 30–60 s per upstream operation. A few cold requests per second stall all tile rendering and tie up the worker thread pool.
+4. **Out-of-domain tiles trigger downloads (medium).** This multiplies item 1 and is cheap to fix with a bbox check.
+5. **AWC proxy (low–medium).** It is well guarded: endpoint allow-list, 5 min TTL, 64-entry cache, 20 upstream/min global budget, bbox rounded to whole degrees, `age` 1–6, stale fallback up to 1 h. Remaining risk: anyone can spend the global 20/min budget with distinct bboxes (whole-degree boxes give thousands of keys), and legitimate users then get stale data and, after 1 h, 503. There is no per-client limit.
+6. **Input validation (good).** Layer/level/fhr allow-lists, `\d{10}` run plus cycle check, z/x/y bounds, Pydantic ints; traversal probes return 404. Popups use `textContent` (no HTML injection from report text). Leaflet is loaded with SRI. Default bind is 127.0.0.1.
+7. **Other.** No rate limiting, no CSP/security headers, and `/docs` exposed (fine for local use). The OSM tile policy still forbids heavy use (round 1). `web/` is mounted at `/`, so `web/config.local.js` is also served directly. That is by design: the Maps key is browser-public and must be referrer-restricted.
+
+## Recommendations for next round (prioritized; each phrased as a candidate milestone)
+
+1. **M5b — Verification-overlay UX fixes plus the M5 docs.** (a) Align PIREP colours with the GTG/IFI bins (same hue = same category), or switch PIREP icons to a distinct shape-only scheme. Make icons smaller or outlined so the field stays visible. (b) Make the panel collapsible, or move the overlay fieldset into its own collapsible box, so it hides less of the map. (c) Keep the **valid time** (not the fhr index) when switching layers, and show both run and valid time. (d) Debounce the slider: update the tile URL on `change` or after about 250 ms idle. (e) Lift the 400-PIREP cap by splitting the window (for example 4 × 30 min, still cached and inside the 20/min budget) or by reading AWC's `aircraftreports.cache.csv.gz`. (f) Mask the GTG eastern-boundary cells. (g) The documenter updates README/CHANGELOG/docs for M5 (endpoints, URL parameters, test count 160, `.gitattributes`). Acceptance: the PIREP and GTG legends share colours per category; a 2 h CONUS request returns more than 400 reports, or `metadata.window` covers the full 2 h; a CDP drag f001→f013 downloads ≤ 2 DAFS fields; README has no "Planned" for M5.
+2. **M8a (pulled forward) — Concurrency and exposure hardening.** Replace the global `_lock` with per-key single-flight locks. Add a domain-bbox short-circuit for DAFS tiles (no download outside CONUS). Restrict explicit runs to the latest N per source (404 otherwise). Cap the tile/GRIB disk cache with pruning. Add a per-client request limit on `/tiles` and `/api/pireps`, plus GZip. Acceptance: a warm-field tile served during a cold download takes < 100 ms; `/tiles/gtg_edr/latest/2/4/8/8.png` creates no file under `data/dafs/`; `/tiles/t2m/2024060100/…` → 404; tests cover each item.
+3. **M6 (new) — Embeddable tile API for developers.** Opt-in CORS (`WOGM_CORS_ORIGINS`), `Cache-Control` on GeoJSON, a TileJSON 3.0 document per layer/level/fhr (`/tilejson/{layer}.json?level=&fhr=`), and documented URL templates. Add minimal example pages for MapLibre GL and OpenLayers next to Leaflet. Acceptance: a MapLibre example served from another origin shows `gtg_edr` FL340 and the SIGMET GeoJSON in headless Chrome; the TileJSON validates. This turns the one unique capability (open GTG/IFI tiles) into something developers can use.
+4. **M7 (re-scoped again) — Open verification of DAFS GTG and IFI against PIREPs.** Match PIREPs (±1 h, ±2000 ft, nearest 3 km cell or 3×3 max) to DAFS GTG EDR and IFI severity/probability. Publish daily contingency tables (POD/FAR/CSI at light/moderate thresholds) as JSON and a small "verification" page. Use Jetcalm's published method and limits (https://github.com/JuicyPasta/jetcalm-data) as the benchmark. Keep the global GFS diagnostic only as an optional, clearly labelled comparison, since Jetcalm already offers an open global GFS/WAFS product. Acceptance: `python -m wogm.verify --date <inside NOMADS retention>` writes `data/verify/<date>.json` with counts and scores for GTG and IFI; the WORKLOG reports the numbers honestly.
+5. **M4b (new) — GTG-N 15-minute nowcast layer.** Ingest `nomads…/gtgn/prod/gtgn.YYYYMMDD/HH/gtgn.tHHMMz.3km.grib2` (about 28 MB per file; no `.idx` seen, so verify the records and range strategy first) as a `gtgn_edr` layer at the latest 15-minute time. It is cheap given the M4a sampler, it is free data nobody tiles, and it pairs naturally with live PIREPs. Acceptance: `/api/layers` lists `gtgn_edr` with levels; a z4 CONUS tile returns 200 with alpha > 0 in non-quiet weather (or UNVERIFIED in quiet weather).
+6. **M4 (unchanged, lowest) — FL winds/temperature from GFS.** Free everywhere (Windy, nullschool, AWC); do it only as context under the hazard layers.
+7. **User actions (not milestones).** Push `reactivate/M5` (or merge to `main`) so CI runs on Ubuntu and Windows; optionally provide a referrer-restricted Maps key to verify Google mode; delete the local `googlemap.key`.
+
+### Could not verify (this round)
+- Google Maps mode (no key) and the CI run (branch not pushed).
+- Pricing and free-tier contents for GribStream (pricing page 404; only third-party listings), Meteomatics (whether a free account includes EDR/icing), Tomorrow.io WAFS layer (contact sales), TWC GTG3, SkyPath, Flightradar24 Business (blog 403 to the fetcher; details from a search snippet).
+- Whether Meteomatics or Tomorrow.io expose turbulence/icing as **tiles** (as opposed to grid/point API); whether the NOAA ArcGIS WMS accepts EPSG:3857 requests (capabilities list only CRS:84/EPSG:4326).
+- GTG-N file contents (records, levels, whether byte ranges work without an `.idx`).
+- Whether the GTG eastern-edge band is a documented property of DAFS GTG or a transient; only two runs/levels were inspected.
+- MapLibre's CORS requirement for raster tiles was reasoned from how WebGL textures work, not tested.
+- Windy's "Flight dangers" details and Flightradar24 tier details come from search summaries of their own pages; GitHub search may miss unindexed or private projects.
+
+
+---
+
+# Round 1 (2026-12-09, archived)
+
 # Evaluation (round 1, 2026-12-09)
 
 Scope: branch `reactivate/M1` at `ce4c8e1` (M1 + M1a) plus the uncommitted README/CHANGELOG/docs.
