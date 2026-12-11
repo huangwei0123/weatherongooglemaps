@@ -8,6 +8,10 @@
   the httpx event hook :func:`charge_request`; an exhausted budget raises :class:`UpstreamBusy`,
   which the app answers with **503** and ``Retry-After``.
 - :class:`DownloadSlots`: a bounded semaphore capping concurrent field loads.
+- :class:`ClientLimiter` (M8b): per-client token buckets (tiles, cold tiles, AWC endpoints);
+  over the limit raises :class:`ClientLimited`, which the app answers with **429** and
+  ``Retry-After`` (distinct from the 503 for a busy upstream). :func:`client_ip` picks the
+  client address, trusting ``X-Forwarded-For`` only when ``WOGM_TRUST_PROXY`` is set.
 
 Limits come from :mod:`wogm.config`; :func:`reset` rebuilds the shared instances (tests).
 Multi-process coordination is out of scope (one uvicorn worker).
@@ -15,10 +19,11 @@ Multi-process coordination is out of scope (one uvicorn worker).
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable, Hashable, Iterator
 from contextlib import contextmanager
 
@@ -143,20 +148,124 @@ class DownloadSlots:
             return self._active
 
 
+# ---------------------------------------------------------------- per-client limits (M8b)
+
+
+class ClientLimited(Exception):
+    """A client exceeded one of its rate limits; the app answers **429** with ``Retry-After``."""
+
+    def __init__(self, bucket: str, retry_after: int) -> None:
+        super().__init__(f"too many {bucket} requests from this client")
+        self.bucket = bucket
+        self.retry_after = max(1, int(retry_after))
+
+
+class ClientLimiter:
+    """Token buckets keyed by client address: ``burst`` tokens, refilled at ``per_min`` per minute.
+
+    At most ``max_clients`` buckets are kept (least recently used dropped first; a dropped client
+    starts again with a full bucket). All state changes happen under one short lock; the clock is
+    injectable so tests are deterministic.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        per_min: int,
+        burst: int | None = None,
+        max_clients: int = 10_000,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if per_min < 1 or (burst is not None and burst < 1) or max_clients < 1:
+            raise ValueError("per_min, burst and max_clients must be >= 1")
+        self.name = name
+        self.rate = per_min / 60.0  # tokens per second
+        self.burst = float(per_min if burst is None else burst)
+        self.max_clients = max_clients
+        self.clock = clock
+        self._buckets: OrderedDict[str, tuple[float, float]] = OrderedDict()  # client -> (tokens, time)
+        self._lock = threading.Lock()
+
+    def _tokens(self, client: str, now: float) -> float:
+        tokens, then = self._buckets.get(client, (self.burst, now))
+        return min(self.burst, tokens + max(0.0, now - then) * self.rate)
+
+    def take(self, client: str, n: int = 1) -> None:
+        """Charge ``n`` tokens to ``client`` or raise :class:`ClientLimited` (nothing charged then)."""
+        with self._lock:
+            now = self.clock()
+            tokens = self._tokens(client, now)
+            if tokens < n:
+                self._buckets[client] = (tokens, now)
+                self._buckets.move_to_end(client)
+                raise ClientLimited(self.name, math.ceil((n - tokens) / self.rate))
+            self._buckets[client] = (tokens - n, now)
+            self._buckets.move_to_end(client)
+            while len(self._buckets) > self.max_clients:
+                self._buckets.popitem(last=False)
+
+    def available(self, client: str) -> float:
+        """Tokens ``client`` has right now (diagnostics/tests)."""
+        with self._lock:
+            return self._tokens(client, self.clock())
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._buckets)
+
+
+class ClientLimits:
+    """The three per-client buckets: all tiles, cold tiles (field loads) and the AWC endpoints."""
+
+    def __init__(self, s: config.Settings, clock: Callable[[], float] = time.monotonic) -> None:
+        n = s.max_tracked_clients
+        self.tiles = ClientLimiter("tile", s.tile_rate_per_min, s.tile_burst, n, clock)
+        self.cold = ClientLimiter("cold-tile", s.cold_tile_per_min, None, n, clock)
+        self.api = ClientLimiter("AWC API", s.api_rate_per_min, None, n, clock)
+
+
+def client_ip(peer: str | None, forwarded_for: str | None, trust_proxy: int | None = None) -> str:
+    """The address a client is rate-limited by.
+
+    ``peer`` is the TCP peer (``request.client.host``). ``X-Forwarded-For`` is ignored unless
+    ``trust_proxy`` (default ``WOGM_TRUST_PROXY``) is N >= 1: then the N-th entry from the right is
+    used, i.e. the address the outermost of N trusted proxies saw. Entries further left are
+    written by the client and could be spoofed. A header with fewer than N entries, or an entry
+    that is not an IP address, falls back to the peer.
+    """
+    hops = config.settings.trust_proxy if trust_proxy is None else trust_proxy
+    fallback = peer or "unknown"
+    if hops < 1 or not forwarded_for:
+        return fallback
+    entries = [e.strip() for e in forwarded_for.split(",") if e.strip()]
+    if len(entries) < hops:
+        return fallback
+    candidate = entries[-hops]
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return fallback
+
+
 # ---------------------------------------------------------------- shared instances
 
 NOMADS: UpstreamBudget
 AWS: UpstreamBudget
 DOWNLOADS: DownloadSlots
+CLIENTS: ClientLimits
 
 
-def reset(settings: config.Settings | None = None) -> None:
-    """(Re)build the process-wide budgets and download slots from ``settings``."""
-    global NOMADS, AWS, DOWNLOADS
+def reset(settings: config.Settings | None = None, clock: Callable[[], float] | None = None) -> None:
+    """(Re)build the process-wide budgets, download slots and per-client buckets from ``settings``.
+
+    ``clock`` (tests) drives the per-client buckets; the default is ``time.monotonic``.
+    """
+    global NOMADS, AWS, DOWNLOADS, CLIENTS
     s = settings or config.settings
     NOMADS = UpstreamBudget("NOMADS", s.nomads_per_min)
     AWS = UpstreamBudget("AWS", s.aws_per_min)
     DOWNLOADS = DownloadSlots(s.max_concurrent_downloads)
+    CLIENTS = ClientLimits(s, clock or time.monotonic)
 
 
 reset()

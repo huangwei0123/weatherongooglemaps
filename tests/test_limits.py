@@ -301,3 +301,90 @@ def test_allowed_runs_window():
     assert len(dafs_src.allowed_runs("2026121102")) == 6
     with pytest.raises(ValueError):
         gfs_src.allowed_runs("2026121101")  # not a GFS cycle
+
+
+# ---------------------------------------------------------------- per-client limits (M8b)
+
+
+def test_settings_m8b_defaults_and_env():
+    s = config.from_env({})
+    assert (s.tile_cache_mb, s.grib_cache_mb) == (2048, 3072)
+    assert (s.tile_rate_per_min, s.tile_burst, s.cold_tile_per_min, s.api_rate_per_min) == (1200, 600, 30, 30)
+    assert s.trust_proxy == 0 and s.docs is True and s.max_tracked_clients == 10_000
+    s = config.from_env(
+        {"WOGM_TILE_CACHE_MB": "1", "WOGM_TRUST_PROXY": "1", "WOGM_DOCS": "0", "WOGM_TILE_BURST": "5"}
+    )
+    assert (s.tile_cache_mb, s.trust_proxy, s.docs, s.tile_burst) == (1, 1, False, 5)
+    assert config.from_env({"WOGM_DOCS": "off"}).docs is False
+    assert config.from_env({"WOGM_DOCS": "TRUE"}).docs is True
+    for name, bad in (("WOGM_DOCS", "maybe"), ("WOGM_TRUST_PROXY", "9"), ("WOGM_TILE_CACHE_MB", "0")):
+        with pytest.raises(ValueError, match=name):
+            config.from_env({name: bad})
+
+
+def test_bucket_burst_then_refill_with_fake_clock():
+    clock = FakeClock()
+    lim = limits.ClientLimiter("tile", per_min=600, burst=120, clock=clock)
+    for _ in range(120):
+        lim.take("1.2.3.4")
+    with pytest.raises(limits.ClientLimited) as exc:
+        lim.take("1.2.3.4")
+    assert exc.value.retry_after == 1 and exc.value.bucket == "tile"  # 10 tokens/s -> 0.1 s, rounded up
+    clock.t += 0.5  # 5 tokens back
+    for _ in range(5):
+        lim.take("1.2.3.4")
+    with pytest.raises(limits.ClientLimited):
+        lim.take("1.2.3.4")
+    clock.t += 3600  # refill is capped at the burst size
+    assert lim.available("1.2.3.4") == 120
+
+
+def test_refused_requests_are_not_charged_and_retry_after_is_honest():
+    clock = FakeClock()
+    lim = limits.ClientLimiter("AWC API", per_min=30, clock=clock)  # burst defaults to per_min
+    for _ in range(30):
+        lim.take("c")
+    for _ in range(10):  # hammering while limited does not push the client further back
+        with pytest.raises(limits.ClientLimited) as exc:
+            lim.take("c")
+    assert exc.value.retry_after == 2  # 0.5 tokens/s -> one token in 2 s
+    clock.t += 2
+    lim.take("c")
+
+
+def test_clients_are_independent_and_bounded():
+    clock = FakeClock()
+    lim = limits.ClientLimiter("tile", per_min=60, burst=2, max_clients=3, clock=clock)
+    lim.take("a")
+    lim.take("a")
+    with pytest.raises(limits.ClientLimited):
+        lim.take("a")
+    lim.take("b")  # another client still has its full burst
+    lim.take("b")
+    for c in ("c", "d", "e"):
+        lim.take(c)
+    assert len(lim) == 3  # LRU bound: a and b were dropped
+    lim.take("a")  # a forgotten client starts again with a full bucket
+
+
+def test_client_ip_ignores_forwarded_for_unless_trusted(monkeypatch):
+    assert limits.client_ip("10.0.0.5", "1.2.3.4") == "10.0.0.5"  # default WOGM_TRUST_PROXY=0
+    assert limits.client_ip(None, None) == "unknown"
+    # one trusted proxy: the rightmost entry is the address that proxy saw; a client-supplied
+    # leftmost entry cannot spoof it
+    assert limits.client_ip("10.0.0.5", "6.6.6.6, 203.0.113.7", trust_proxy=1) == "203.0.113.7"
+    assert limits.client_ip("10.0.0.5", "6.6.6.6, 203.0.113.7, 10.0.0.9", trust_proxy=2) == "203.0.113.7"
+    assert limits.client_ip("10.0.0.5", "203.0.113.7", trust_proxy=2) == "10.0.0.5"  # too few hops
+    assert limits.client_ip("10.0.0.5", "not-an-ip", trust_proxy=1) == "10.0.0.5"
+    assert limits.client_ip("10.0.0.5", "", trust_proxy=1) == "10.0.0.5"
+    assert limits.client_ip("10.0.0.5", "2001:db8::1", trust_proxy=1) == "2001:db8::1"
+    monkeypatch.setattr(config, "settings", config.from_env({"WOGM_TRUST_PROXY": "1"}))
+    assert limits.client_ip("10.0.0.5", "203.0.113.7") == "203.0.113.7"
+
+
+def test_reset_builds_client_limits_from_settings():
+    clock = FakeClock()
+    limits.reset(config.Settings(tile_burst=3, cold_tile_per_min=2, api_rate_per_min=4), clock=clock)
+    c = limits.CLIENTS
+    assert (c.tiles.burst, c.cold.burst, c.api.burst) == (3, 2, 4)
+    assert c.tiles.clock is clock

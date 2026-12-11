@@ -439,3 +439,62 @@ Open issues / follow-ups:
 - One process only; budgets and locks are not shared across uvicorn workers (as planned)
 - FastAPI's thread pool (40) can still fill with requests waiting on the same cold field or a download slot; the M8b per-client and cold-tile limits address this
 - Documenter: `wogm/config.py` settings table (all `WOGM_*` incl. the moved `WOGM_GTG_EAST_EDGE_MASK`), 503 + `Retry-After`, 404 "outside the served window", transparent out-of-domain tiles, concurrent PIREP windows; `docs/ARCHITECTURE.md:307` still quotes the old "(AWC limit, newest only)" status text; test count 227
+
+## M8b — Disk-cache cap, per-client rate limits, gzip, basic headers — 2026-12-11 — DONE
+Branch: `reactivate/M8b` (from `reactivate/M8a` @ 0764e34; uncommitted)
+Changed files:
+- `wogm/config.py`: new settings `WOGM_TILE_CACHE_MB=2048`, `WOGM_GRIB_CACHE_MB=3072`, `WOGM_TILE_RATE_PER_MIN=600`, `WOGM_TILE_BURST=120`, `WOGM_COLD_TILE_PER_MIN=30`, `WOGM_API_RATE_PER_MIN=30`, `WOGM_TRUST_PROXY=0` (0..5 = number of trusted proxies), `WOGM_DOCS=1`; non-env `prune_interval_s=600`, `prune_every_files=500`, `max_tracked_clients=10000`; `env_bool` helper
+- `wogm/cache.py` (new): scan of `data/tiles` and `data/gfs` + `data/dafs` (allocated size: `st_blocks`, or size rounded up to 4 KiB on Windows), `prune_tiles` / `prune_grib` / `prune` (phase 1: runs outside the M8a window and tile dirs of stale layer variants such as pre-mask `gtg_edr`; phase 2: oldest mtime first; stops at ≤ 90 % of the cap), `windows()` (newest local run or the server's discovered latest run; run dirs more than one cycle in the future are ignored), `Pruner` background thread (startup, then every 10 min or 500 new files), CLI `python -m wogm.cache prune|du`. Safety: every delete is re-checked with `resolve()` to lie inside the data dir; symlinks and junctions are never followed or deleted; a cache root that is a link is refused; `*.part` files younger than 1 h and `manifest.json` (phase 2) are kept; empty dirs are removed only if this pass emptied them or they are older than 60 s
+- `wogm/limits.py`: `ClientLimited` (→ 429), `ClientLimiter` (token bucket per client, LRU-bounded, injectable clock, refused requests not charged, honest `retry_after`), `ClientLimits` (tiles / cold tiles / AWC API), `client_ip(peer, x_forwarded_for, trust_proxy)`, shared `CLIENTS` rebuilt by `reset(settings, clock)`
+- `wogm/app.py`: `GZipMiddleware(minimum_size=1000, compresslevel=6)` (Starlette 1.10 excludes `image/png` by default; tested); pure-ASGI `SecurityHeadersMiddleware` (`X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin` on every response incl. static files and errors); `/docs`, `/redoc`, `/openapi.json` served by own routes that return 404 when `WOGM_DOCS=0` (checked per request); 429 handler with `Retry-After` (503 for busy upstream unchanged); tile endpoint charges the tile bucket first, the cold bucket only in the request that actually loads a field (`get_field(..., on_load=)`; waiters on a single-flight load are not charged); `/api/pireps` and `/api/advisories` charge the AWC bucket before calling AWC; cached tile read tolerates `OSError` (pruned/vanished → re-render); tile cache write is best effort (`_store_tile`); a GRIB load that hits `FileNotFoundError` is retried once; the `pruner` starts/stops in the FastAPI lifespan and is fed `note_new_file()` after each tile write / field load (pruning never runs on a request thread or under a lock)
+- `tests/test_cache.py` (new, 17 test functions, 19 cases on Windows with the junction variants; 3 symlink cases skip on Windows without the symlink privilege, junction variants run there; all run on Linux): out-of-window first then oldest, ≤ 90 % of the cap, stale layer variant, unknown dirs by age, `.part`/manifest kept, DAFS window vs older GFS file, future run dir ignored, CLI `du`/`prune`, links inside the cache and a linked cache root (symlink + junction) never touched, file symlink to outside kept, `_delete` refuses `..` escapes, young writer dirs kept, `Pruner` wake after N files / thread start-stop / survives errors
+- `tests/test_limits.py`: +6 tests (M8b settings/env/bounds, burst then refill with a fake clock, refused requests not charged + Retry-After, clients independent + LRU bound, `X-Forwarded-For` ignored unless trusted (rightmost entry, spoofed leftmost ignored, too few hops / invalid → peer), `reset` builds the buckets)
+- `tests/test_app.py`: +10 tests (`/api/pireps` + `/api/advisories` gzip, tile PNG not gzipped, small JSON not gzipped; security headers on JSON/PNG/static/400; `/docs` `/redoc` `/openapi.json` 200 by default, 404 with `WOGM_DOCS=0`; AWC 30 → 429 + `Retry-After: 2`, refused calls never reach AWC; tile burst → 429, spoofed XFF ignored, trusted proxy separates clients; cold bucket charged per field load only; 503 and 429 distinct; pruned GRIB re-fetched; failed cache write still serves; new files counted for the pruner)
+- `harness/PLAN.md`: M8b status, task boxes, Done table, summary line
+How to run: `uv run uvicorn wogm.app:app --port 8000` (pruner starts with the app); `uv run python -m wogm.cache du` / `prune` (honours `WOGM_DATA_DIR`, `WOGM_TILE_CACHE_MB`, `WOGM_GRIB_CACHE_MB`); behind one reverse proxy set `WOGM_TRUST_PROXY=1`; public hosts may set `WOGM_DOCS=0`
+Verification:
+- `uv sync --locked` → `Checked 47 packages` (no dependency change; `uv.lock` and the eccodeslib marker untouched)
+- `uv run ruff check .` → `All checks passed!`; `uv run ruff format --check .` → `41 files already formatted`
+- `uv run pytest -q` → `259 passed, 3 skipped` (was 227; skips = dir/file symlinks need a Windows privilege)
+- `node --test tests/web/*.test.mjs` → `pass 8, fail 0`
+- Linux (docker `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`, repo copied without `.venv`/`data`/`.git`): `uv sync --locked` OK, `ruff check` OK, `pytest -q -rs` → `259 passed, 1 skipped` (skip: Node not in image; symlink tests run and pass). The first Linux run found one failure: reading/cleaning a tile path whose parent is a file raises `NotADirectoryError` there (Windows: `FileNotFoundError`), so the cached-tile read now catches `OSError` and the `.part` cleanup is wrapped; re-run green
+- Criterion 1 (on a copy; `data/tiles` copied to `scratchpad/m8b/data/tiles`, 702 files, `du -sm` 11): `WOGM_DATA_DIR=<scratch>/m8b/data WOGM_TILE_CACHE_MB=1 uv run python -m wogm.cache prune` →
+  ```
+  tiles: 10.7 MB -> 0.9 MB (cap 1 MB; deleted 648 files, 9.8 MB, 331 of them out-of-window/stale)
+  grib: 0.0 MB -> 0.0 MB (cap 3072 MB; deleted 0 files, 0.0 MB, 0 of them out-of-window/stale)
+  ```
+  `du -sm <scratch>/m8b/data/tiles` → `1` (apparent 785 KB, 54 files left) → PASS. The real `data/tiles` still has 702 files / 11 MB
+- Server (PowerShell `Start-Process uv … --port 8000`, PID 21848, default settings; stopped by PID with `taskkill /T` afterwards):
+  - Criterion 2: `curl -s -H "Accept-Encoding: gzip" -D - -o /dev/null ".../api/advisories?type=isigmet" | grep -i content-encoding` → `content-encoding: gzip` (same response also has `x-content-type-options: nosniff`, `referrer-policy: strict-origin-when-cross-origin`) → PASS
+  - Criterion 3: 40 × `/api/advisories?type=sigmet` → `30 200` / `10 429`; a 429 carries `retry-after: 2` and `{"detail":"rate limit: too many AWC API requests from this client; retry in 2 s"}`; server log: exactly one `AWC upstream GET …/airsigmet?format=json` (plus one `…/isigmet` from criterion 2) → PASS
+- Front-end under the default limits (headless Chrome 1400×900 etc., CDP port 9333, PID 42264, fresh `--user-data-dir` `scratchpad/m8b/chrome-1`; script `scratchpad/m8b/cdp_m8b.mjs`, outside the repo; `/?layer=gtg_edr&level=FL340&fhr=1&overlays=pireps,sigmet`; tile requests counted per page load via `Network.*` events):
+  | Scenario (default limits) | Tile requests | 429 | Peak / 10 s |
+  |---|---|---|---|
+  | Page load 1400×900 (z4) | 28 | 0 | 28 |
+  | Page load 1920×1080 | 45 | 0 | 45 |
+  | Page load 2560×1440 | 104 | 0 | 104 (close to the 120 burst) |
+  | Page load 3840×2160 (4K) | 196 | **62** | 196 |
+  | Fast zoom z4→z7 (3 wheel steps in 0.75 s), 6 fast pans, zoom out, 6 pans, 1920×1080 | 454 | **190** | 444 |
+  | Slider: holding → f001→f018 (120 ms/key) | 28 | 0 | 28 (debounce loads only f018) |
+  | Slider: stepping ← one hour per 0.7 s, 17 steps, 1400×900 | 476 (17 fields) | **198** | 420 |
+  AWC requests per page load: 2 (pireps, sigmet), 0 × 429. Cold-tile bucket: 17 field loads in 12 s, no 429. **A normal page load at up to 2560×1440 is fine, but a 4K screen, a fast zoom/pan or hour-by-hour slider stepping trips the default tile bucket (burst 120, 600/min).** Canceled Leaflet requests are counted too
+  - Proposed better default: `WOGM_TILE_BURST=600`, `WOGM_TILE_RATE_PER_MIN=1200`. Re-run with exactly those values (server PID 17972, stopped afterwards): 4K load 292 requests 0 × 429; zoom/pan 441, 0 × 429; slider 0.7 s/step 476, 0 × 429; server log 0 × 429. The cold bucket (30 field loads/min) and the NOMADS/AWS budgets still bound the expensive part (downloads/decodes), so the larger tile burst mostly admits cheap cache hits and renders of loaded fields. The code keeps the plan values (user decision 5) until the user accepts the change
+  - No startup prune deletions in the server logs (real caches far below the caps)
+Deviations from plan:
+- `WOGM_TRUST_PROXY` is a hop count (0..5) instead of a 0/1 flag; `1` behaves as planned for one proxy. With N trusted proxies the N-th `X-Forwarded-For` entry from the **right** is used (the address the outermost trusted proxy saw), not the leftmost "first hop": the leftmost entry is written by the client and would let anyone reset their bucket by sending a random header
+- Cold-tile bucket: charged once per actual field load (memory-cache miss after the single-flight wait; download or decode from disk), not per tile of a not-yet-loaded field. Charging every tile of a cold field would cost about 28 tokens per slider step at 1400×900 and exhaust 30/min in one step
+- Cold and AWC buckets use burst = per-minute value (30); only the tile bucket has a separate burst (as planned)
+- Prune phase 1 also removes tile dirs of stale variants of known layers (`gtg_edr` without `@e12`, the M5c follow-up); unknown dirs are pruned by age only. Phase 1 stops at 90 % like phase 2 (out-of-window runs are not deleted while under the cap)
+- `/docs`, `/redoc`, `/openapi.json` are app routes checked per request (so tests and operators can toggle `WOGM_DOCS` without rebuilding the app) instead of FastAPI's `docs_url`/`openapi_url` constructor arguments
+- Extra: `python -m wogm.cache du`; `compresslevel=6` (Starlette default 9 is CPU-heavy for PIREP JSON); cache writes best effort; GRIB `FileNotFoundError` retried once
+- The final `OSError`/`.part` cleanup fix came after the server checks; it only changes error paths and is covered by the Linux and Windows test runs
+Open issues / follow-ups:
+- **User decision:** accept `WOGM_TILE_BURST=600` / `WOGM_TILE_RATE_PER_MIN=1200` as defaults (measured above), or keep 120/600 and document the 429s for 4K screens and fast zoom/pan
+- Front-end: Leaflet shows a missing tile after a 429 and does not retry. Options: retry after `Retry-After`, and `updateWhenZooming: false` to skip intermediate zoom levels (fewer requests during wheel zooms)
+- Leaflet-canceled requests still cost tokens (the server cannot tell)
+- One process only: buckets and the pruner are per process (as planned); with several workers each has its own buckets and pruner
+- Windows: the startup/periodic prune cannot delete a file another process holds open (skipped and retried next pass); empty dirs are removed on every pass, also in the real data dir (empty dirs only)
+- Windows test coverage of directory/file symlinks needs the symlink privilege (Developer Mode); junctions are covered; Linux CI covers symlinks
+- Documenter: settings table (`WOGM_TILE_CACHE_MB`, `WOGM_GRIB_CACHE_MB`, `WOGM_TILE_RATE_PER_MIN`, `WOGM_TILE_BURST`, `WOGM_COLD_TILE_PER_MIN`, `WOGM_API_RATE_PER_MIN`, `WOGM_TRUST_PROXY` hop semantics, `WOGM_DOCS`), 429 vs 503, `python -m wogm.cache prune|du`, pruning order and safety, gzip and the two headers, test count 259 (+3 skipped on Windows)
+
+- [update 2026-12-11, orchestrator] User accepted the proposed tile defaults: `WOGM_TILE_BURST=600`, `WOGM_TILE_RATE_PER_MIN=1200` (wogm/config.py; tests/test_limits.py defaults assertion updated).

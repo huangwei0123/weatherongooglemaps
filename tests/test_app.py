@@ -359,3 +359,158 @@ def test_latest_discovery_budget_exhausted(client, monkeypatch):
     (client.app_tmp / "dafs" / "2026120915").mkdir(parents=True)
     body = client.get("/api/runs/latest?source=dafs").json()
     assert body["run"] == "2026120915" and body["from"] == "cache"
+
+
+# ---------------------------------------------------------------- M8b: gzip, headers, docs, 429
+
+
+class FakeClock:
+    def __init__(self, t: float = 1000.0) -> None:
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def big_feature_collection(*args) -> dict:
+    feats = [
+        {
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [-100 + i, 40]},
+            "properties": {"i": i},
+        }
+        for i in range(50)
+    ]
+    return {"type": "FeatureCollection", "features": feats, "metadata": {"count": 50}}
+
+
+@pytest.fixture
+def fake_awc(monkeypatch):
+    calls: list[tuple] = []
+
+    def fake(*args):
+        calls.append(args)
+        return big_feature_collection()
+
+    monkeypatch.setattr(app_module.awc, "pireps", fake)
+    monkeypatch.setattr(app_module.awc, "advisories", fake)
+    return calls
+
+
+def test_json_is_gzipped_png_is_not(client, fake_awc):
+    r = client.get("/api/pireps", headers={"Accept-Encoding": "gzip"})
+    assert r.status_code == 200
+    assert r.headers["content-encoding"] == "gzip"
+    assert r.json()["metadata"]["count"] == 50  # httpx decodes it
+    r = client.get("/api/advisories?type=isigmet", headers={"Accept-Encoding": "gzip"})
+    assert r.headers["content-encoding"] == "gzip"
+    t = client.get("/tiles/t2m/latest/0/2/1/1.png", headers={"Accept-Encoding": "gzip"})
+    assert t.status_code == 200 and t.headers["content-type"] == "image/png"
+    assert "content-encoding" not in t.headers
+    # small responses (< 1000 bytes) stay plain
+    small = client.get("/api/runs/latest", headers={"Accept-Encoding": "gzip"})
+    assert "content-encoding" not in small.headers
+
+
+def test_security_headers_on_all_responses(client, fake_awc):
+    for url in ("/api/layers", "/tiles/t2m/latest/0/0/0/0.png", "/", "/tiles/nope/latest/0/0/0/0.png"):
+        r = client.get(url)
+        assert r.headers["x-content-type-options"] == "nosniff", url
+        assert r.headers["referrer-policy"] == "strict-origin-when-cross-origin", url
+
+
+def test_docs_on_by_default_and_hidden_with_wogm_docs_0(client, monkeypatch):
+    assert client.get("/docs").status_code == 200
+    assert client.get("/redoc").status_code == 200
+    spec = client.get("/openapi.json")
+    assert spec.status_code == 200 and "/tiles/{layer}/{run}/{fhr}/{z}/{x}/{y}.png" in spec.json()["paths"]
+    monkeypatch.setattr(app_module.config, "settings", app_module.config.from_env({"WOGM_DOCS": "0"}))
+    for url in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(url).status_code == 404, url
+    assert client.get("/api/layers").status_code == 200
+
+
+def test_api_rate_limit_429_with_retry_after(client, fake_awc):
+    clock = FakeClock()
+    app_module.limits.reset(app_module.config.Settings(api_rate_per_min=30), clock=clock)
+    codes = [client.get("/api/advisories?type=sigmet").status_code for _ in range(40)]
+    assert codes.count(200) == 30 and codes.count(429) == 10
+    r = client.get("/api/pireps")  # same bucket for all AWC endpoints
+    assert r.status_code == 429 and r.headers["Retry-After"] == "2"
+    assert "rate limit" in r.json()["detail"]
+    assert len(fake_awc) == 30  # refused requests never reach the AWC client
+    clock.t += 2
+    assert client.get("/api/pireps").status_code == 200
+
+
+def test_tile_rate_limit_and_proxy_header(client, monkeypatch):
+    clock = FakeClock()
+    app_module.limits.reset(app_module.config.Settings(tile_burst=3, tile_rate_per_min=60), clock=clock)
+    url = "/tiles/t2m/latest/0/0/0/0.png"
+    assert [client.get(url).status_code for _ in range(4)] == [200, 200, 200, 429]
+    # X-Forwarded-For is ignored by default: a spoofed header does not give a new bucket
+    r = client.get(url, headers={"X-Forwarded-For": "198.51.100.1"})
+    assert r.status_code == 429 and r.headers["Retry-After"] == "1"
+    # behind one trusted proxy, clients are told apart by the proxy's entry
+    monkeypatch.setattr(app_module.config, "settings", app_module.config.Settings(trust_proxy=1))
+    for ip in ("198.51.100.1", "198.51.100.2"):
+        assert client.get(url, headers={"X-Forwarded-For": f"6.6.6.6, {ip}"}).status_code == 200
+    clock.t += 1
+    assert client.get(url).status_code == 200  # refilled (1 token/s)
+
+
+def test_cold_tiles_charged_per_field_load_only(client):
+    clock = FakeClock()
+    app_module.limits.reset(app_module.config.Settings(cold_tile_per_min=2), clock=clock)
+    # many tiles of one field: one load, one cold charge
+    for x in range(4):
+        assert client.get(f"/tiles/t2m/latest/0/2/{x}/1.png").status_code == 200
+    assert client.get("/tiles/t2m/latest/3/2/0/1.png").status_code == 200  # 2nd field
+    r = client.get("/tiles/t2m/latest/6/2/0/1.png")  # 3rd field load within the minute
+    assert r.status_code == 429 and r.headers["Retry-After"] == "30"
+    assert len(client.calls) == 2
+    # cached tiles and loaded fields stay available
+    assert client.get("/tiles/t2m/latest/0/2/0/1.png").status_code == 200
+    assert client.get("/tiles/t2m/latest/3/2/1/1.png").status_code == 200
+    clock.t += 30
+    assert client.get("/tiles/t2m/latest/6/2/0/1.png").status_code == 200
+
+
+def test_429_and_503_stay_distinct(client, monkeypatch):
+    def busy(layer, run, fhr, level=None):
+        raise app_module.limits.UpstreamBusy("NOMADS request budget (60/min) exhausted", 17)
+
+    monkeypatch.setattr(app_module, "load_field", busy)
+    app_module.limits.reset(app_module.config.Settings(tile_burst=1), clock=FakeClock())
+    assert client.get("/tiles/gtg_edr/latest/1/4/3/5.png?level=FL340").status_code == 503
+    assert client.get("/tiles/gtg_edr/latest/1/4/3/5.png?level=FL340").status_code == 429
+
+
+def test_pruned_grib_is_fetched_again(client, monkeypatch):
+    calls: list[int] = []
+
+    def flaky(layer, run, fhr, level=None):
+        calls.append(fhr)
+        if len(calls) == 1:
+            raise FileNotFoundError("TMP_2m_f000.grib2 pruned")
+        return make_global_field()
+
+    monkeypatch.setattr(app_module, "load_field", flaky)
+    assert client.get("/tiles/t2m/latest/0/1/0/0.png").status_code == 200
+    assert calls == [0, 0]
+
+
+def test_tile_cache_write_failure_still_serves(client, tmp_path):
+    # the tile's cache dir path is blocked by a file: the write fails, the tile is still served
+    blocker = tmp_path / "tiles" / "t2m" / "2026120918" / "0" / "sfc" / "1"
+    blocker.parent.mkdir(parents=True)
+    blocker.write_bytes(b"")
+    r = client.get("/tiles/t2m/latest/0/1/0/0.png")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+
+
+def test_new_cache_files_are_counted_for_the_pruner(client, monkeypatch):
+    p = app_module.cache.Pruner(data_dir=lambda: client.app_tmp, every_files=2)
+    monkeypatch.setattr(app_module, "pruner", p)
+    client.get("/tiles/t2m/latest/0/1/0/0.png")  # one field load + one tile written
+    assert p._new_files == 2 and p._wake.is_set()

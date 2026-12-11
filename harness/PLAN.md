@@ -2,7 +2,7 @@
 
 ## Summary
 - DONE and committed: M1/M1a (`ce4c8e1`), M2 (`2aa685e`), M2b (`f3d8934`), M3 (`43d3af9`), M4a (`0cbf84e`), M5 (`df83194`), M5b (`be3a936`), M5c (`157e9a1`); docs current through M5c (`139d6e6`), round-2 evaluation `a0a1949`. 186 offline tests pass at M5c (227 after M8a); CI verified green on Ubuntu + Windows (run 48817014940); Google mode stays UNVERIFIED (no key).
-- M8a DONE (generator, 2026-12-11, uncommitted on `reactivate/M8a`; see WORKLOG).
+- M8a DONE (`0764e34`, CI green). M8b DONE (259 tests). Tile limit defaults set by user decision 2026-12-11 to `WOGM_TILE_BURST=600`, `WOGM_TILE_RATE_PER_MIN=1200` (plan values 120/600 measured 429s on 4K load, fast zoom/pan, slider stepping; see WORKLOG M8b).
 - Pitch narrowed per the evaluation: **open, self-hosted NOAA 3 km turbulence and icing tiles (DAFS GTG, IFI, GTG-N) plus open PIREP verification of those products.** No new generic overlays; the global GFS diagnostic is proposed for dropping (Jetcalm already does it openly).
 - Order: M5b (UI fixes) → M5c (PIREP window, GTG edge mask) → M8a (single-flight + download bounds) → M8b (cache cap, per-client limits, gzip) → M6 (embeddable API) → M4b (GTG-N) → M7 (DAFS/GTG-N vs PIREP verification) → M4 (FL winds/temp) → M8 (ingest loop, container).
 - GTG-N verified read-only today: 51 EDPARM levels on the exact DAFS CONUS grid, no `.idx`, HTTP Range and multipart ranges work, so a header walk of about 15 KB indexes a file. AWC `pirep?date=` works and reaches at least 9 days back.
@@ -104,7 +104,8 @@ Conventions: Python 3.12 via `uv`; downloads only under the git-ignored `data/` 
 | M5 — AWC PIREPs and SIGMET / G-AIRMET overlays | DONE (Google UNVERIFIED) | `df83194` (eval `a0a1949`) |
 | M5b — Overlay and slider UX fixes (front-end) | DONE | `be3a936` (docs `139d6e6`) |
 | M5c — PIREP window splitting, GTG east-edge mask | DONE ("> 400" UNVERIFIED in quiet hours) | `157e9a1` (docs `139d6e6`) |
-| M8a — Single-flight downloads, bounded upstream traffic | DONE (uncommitted) | – |
+| M8a — Single-flight downloads, bounded upstream traffic | DONE | `0764e34` |
+| M8b — Disk-cache cap, per-client rate limits, gzip, basic headers | DONE (uncommitted; tile-limit defaults: see WORKLOG) | – |
 
 Details live in `harness/WORKLOG.md`. Retired numbers: M6-old (merged into M5). The old M7 global GFS diagnostic is replaced by the new M7 below (decision 3).
 
@@ -158,14 +159,14 @@ Details live in `harness/WORKLOG.md`. Retired numbers: M6-old (merged into M5). 
   - `curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/tiles/t2m/2024060100/0/0/0/0.png` prints `404`, and `ls data/gfs | grep -c 2024060100` prints `0`.
 - Out of scope: per-client limits, disk caps, gzip (M8b); multi-process coordination.
 
-### M8b — Disk-cache cap, per-client rate limits, gzip, basic headers
+### M8b — Disk-cache cap, per-client rate limits, gzip, basic headers — DONE (generator, 2026-12-11; see WORKLOG)
 - Goal: the disk cache stays under a configured size, a single client cannot exhaust the shared budgets, and JSON is compressed.
 - Tasks:
-  - [ ] `wogm/config.py`: add `WOGM_TILE_CACHE_MB=2048`, `WOGM_GRIB_CACHE_MB=3072`, `WOGM_TILE_RATE_PER_MIN=600`, `WOGM_TILE_BURST=120`, `WOGM_COLD_TILE_PER_MIN=30`, `WOGM_API_RATE_PER_MIN=30`, `WOGM_TRUST_PROXY=0`, `WOGM_DOCS=1`.
-  - [ ] Create `wogm/cache.py`: a size scan of `data/tiles` and the GRIB dirs, and `prune(dir, cap_bytes)`. It first deletes runs outside the M8a window, then the oldest files by mtime, until 90 % of the cap. It runs at startup, then after every 500 new files or every 10 min, whichever comes first (in a background thread; never inside a request's lock). Add a CLI `python -m wogm.cache prune`.
-  - [ ] `wogm/limits.py`: `ClientLimiter` token buckets keyed by client IP (`request.client.host`; `X-Forwarded-For` first hop only if `WOGM_TRUST_PROXY=1`), at most 10,000 tracked clients (LRU). Three buckets: tiles, cold tiles (charged only when a field is not cached), and AWC endpoints. Over the limit → **429** with `Retry-After`.
-  - [ ] `wogm/app.py`: `GZipMiddleware(minimum_size=1000)`. PNGs are skipped by content type (check that Starlette does not compress `image/png`, or exclude it). Headers on all responses: `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`. `docs_url`/`openapi_url` are disabled when `WOGM_DOCS=0`.
-  - [ ] Tests: `tests/test_cache.py` (synthetic files in `tmp_path`: out-of-window runs deleted first, then oldest first, ends ≤ 90 % of the cap); `tests/test_limits.py` (bucket refill with a fake clock; 429 after the burst; separate clients independent; proxy header ignored unless trusted); `tests/test_app.py` (`/api/pireps` with `Accept-Encoding: gzip` → `content-encoding: gzip`; tile PNG not gzipped; `WOGM_DOCS=0` → `/docs` 404).
+  - [x] `wogm/config.py`: add `WOGM_TILE_CACHE_MB=2048`, `WOGM_GRIB_CACHE_MB=3072`, `WOGM_TILE_RATE_PER_MIN=1200`, `WOGM_TILE_BURST=600` (user decision 2026-12-11; planned 600/120), `WOGM_COLD_TILE_PER_MIN=30`, `WOGM_API_RATE_PER_MIN=30`, `WOGM_TRUST_PROXY=0`, `WOGM_DOCS=1`.
+  - [x] Create `wogm/cache.py`: a size scan of `data/tiles` and the GRIB dirs, and `prune(dir, cap_bytes)`. It first deletes runs outside the M8a window, then the oldest files by mtime, until 90 % of the cap. It runs at startup, then after every 500 new files or every 10 min, whichever comes first (in a background thread; never inside a request's lock). Add a CLI `python -m wogm.cache prune`.
+  - [x] `wogm/limits.py`: `ClientLimiter` token buckets keyed by client IP (`request.client.host`; `X-Forwarded-For` first hop only if `WOGM_TRUST_PROXY=1`), at most 10,000 tracked clients (LRU). Three buckets: tiles, cold tiles (charged only when a field is not cached), and AWC endpoints. Over the limit → **429** with `Retry-After`.
+  - [x] `wogm/app.py`: `GZipMiddleware(minimum_size=1000)`. PNGs are skipped by content type (check that Starlette does not compress `image/png`, or exclude it). Headers on all responses: `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`. `docs_url`/`openapi_url` are disabled when `WOGM_DOCS=0`.
+  - [x] Tests: `tests/test_cache.py` (synthetic files in `tmp_path`: out-of-window runs deleted first, then oldest first, ends ≤ 90 % of the cap); `tests/test_limits.py` (bucket refill with a fake clock; 429 after the burst; separate clients independent; proxy header ignored unless trusted); `tests/test_app.py` (`/api/pireps` with `Accept-Encoding: gzip` → `content-encoding: gzip`; tile PNG not gzipped; `WOGM_DOCS=0` → `/docs` 404).
 - Acceptance criteria:
   - `WOGM_TILE_CACHE_MB=1 uv run python -m wogm.cache prune` on a `data/tiles` larger than 1 MB leaves `du -sm data/tiles` ≤ 1.
   - `curl -s -H "Accept-Encoding: gzip" -D - -o /dev/null "http://127.0.0.1:8000/api/advisories?type=isigmet" | grep -i content-encoding` prints `content-encoding: gzip`.

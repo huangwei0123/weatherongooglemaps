@@ -2,6 +2,11 @@
 SIGMET/G-AIRMET GeoJSON, static front-end.
 
 Run with ``uv run uvicorn wogm.app:app --port 8000`` and open http://127.0.0.1:8000/.
+
+Hardening (M8a/M8b): single-flight field loads and upstream budgets (503 + Retry-After), per-client
+token buckets for tiles, cold tiles and the AWC endpoints (429 + Retry-After), a background disk
+cache pruner (``wogm.cache``), gzip for text responses of 1000 bytes or more, ``nosniff`` and
+``Referrer-Policy`` headers on every response, and ``WOGM_DOCS=0`` to hide the API docs.
 """
 
 from __future__ import annotations
@@ -11,14 +16,20 @@ import logging
 import re
 import threading
 import time
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import xarray as xr
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from wogm import awc, dafs, gfs, grids, limits
+from wogm import awc, cache, config, dafs, gfs, grids, limits
 from wogm.layers import LAYERS, Layer, legend
 from wogm.render import empty_png, render_tile
 from wogm.sources import SOURCES, Source
@@ -44,6 +55,35 @@ CONFIG_STUB = (
     'basemap. Copy web/config.example.js to web/config.local.js to use Google Maps.");\n'
 )
 
+# Headers added to every response (M8b). No CSP yet: the Google/unpkg scripts need one written
+# together with the hosting setup (PLAN M8b, out of scope).
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+}
+GZIP_MIN_BYTES = 1000  # JSON/JS/CSS/HTML at or above this size are gzipped; PNG tiles never are
+
+
+def _latest_runs() -> dict[str, str]:
+    """Latest run per source as discovered by this process (hint for the cache pruner)."""
+    with _lock:
+        return {name: run for name, (_t, run) in _latest.items()}
+
+
+# Disk-cache pruning in a background thread (M8b): at startup, then every 10 min or 500 new files.
+pruner = cache.Pruner(data_dir=lambda: data_dir(), latest=lambda: _latest_runs())
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    pruner.start()
+    try:
+        yield
+    finally:
+        pruner.stop()
+
+
+# /docs, /redoc and /openapi.json are served by the routes below so WOGM_DOCS=0 can hide them.
 app = FastAPI(
     title="wogm",
     version="0.1.0",
@@ -51,7 +91,37 @@ app = FastAPI(
         "Self-hosted aviation-weather map tiles from public NOAA data "
         "(XYZ PNG tiles; Leaflet/OSM by default, Google Maps optional)"
     ),
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    lifespan=lifespan,
 )
+
+
+class SecurityHeadersMiddleware:
+    """Pure ASGI middleware: add :data:`SECURITY_HEADERS` to every HTTP response."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                for name, value in SECURITY_HEADERS.items():
+                    headers.setdefault(name, value)
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+# Starlette's GZipMiddleware skips image/png (and other compressed types) by content type.
+app.add_middleware(GZipMiddleware, minimum_size=GZIP_MIN_BYTES, compresslevel=6)
+app.add_middleware(SecurityHeadersMiddleware)
 
 # Concurrency (M8a): ``_lock`` is a short mutex for the two dicts below and is never held during
 # I/O. Loads are single-flight per key (``_field_locks`` / ``_latest_locks``), so one slow
@@ -71,6 +141,22 @@ def _upstream_busy(request: Request, exc: limits.UpstreamBusy) -> JSONResponse:
         status_code=503,
         headers={"Retry-After": str(exc.retry_after)},
     )
+
+
+@app.exception_handler(limits.ClientLimited)
+def _client_limited(request: Request, exc: limits.ClientLimited) -> JSONResponse:
+    """A client exceeded its per-client rate limit -> 429 with Retry-After (M8b)."""
+    return JSONResponse(
+        {"detail": f"rate limit: {exc}; retry in {exc.retry_after} s"},
+        status_code=429,
+        headers={"Retry-After": str(exc.retry_after)},
+    )
+
+
+def client_id(request: Request) -> str:
+    """Address used for per-client limits (``X-Forwarded-For`` only with ``WOGM_TRUST_PROXY``)."""
+    peer = request.client.host if request.client else None
+    return limits.client_ip(peer, request.headers.get("x-forwarded-for"))
 
 
 def data_dir() -> Path:
@@ -165,13 +251,23 @@ def _cached_field(key: tuple) -> xr.DataArray | None:
         return da
 
 
-def get_field(layer: Layer, run: str, fhr: int, level: str | None = None) -> xr.DataArray:
+def get_field(
+    layer: Layer,
+    run: str,
+    fhr: int,
+    level: str | None = None,
+    on_load: Callable[[], None] | None = None,
+) -> xr.DataArray:
     """In-memory field cache with single-flight loads per key.
 
     Lookups take the short ``_lock`` only. A miss takes the field's own lock (so concurrent
     requests for the same field wait for one load, other fields are not blocked) and one of the
     ``WOGM_MAX_CONCURRENT_DOWNLOADS`` download slots. Upstream requests made by the load are
     charged to the NOMADS / AWS budgets; ``limits.UpstreamBusy`` propagates (-> 503).
+
+    ``on_load`` runs only in the request that actually loads the field, before the load (M8b: it
+    charges the client's cold-tile bucket and may raise ``limits.ClientLimited`` -> 429).
+    Requests that waited for another request's load are not charged.
     """
     key = (layer.source, layer.product, run, fhr, layer.var, level or layer.level)
     da = _cached_field(key)
@@ -181,9 +277,16 @@ def get_field(layer: Layer, run: str, fhr: int, level: str | None = None) -> xr.
         da = _cached_field(key)  # loaded by the request we waited for
         if da is not None:
             return da
+        if on_load is not None:
+            on_load()
         try:
             with limits.DOWNLOADS.slot():
-                da = load_field(layer, run, fhr, level)
+                try:
+                    da = load_field(layer, run, fhr, level)
+                except FileNotFoundError:  # GRIB pruned between the cache check and the read
+                    log.info("field %s vanished from the disk cache while loading; fetching again", key)
+                    da = load_field(layer, run, fhr, level)
+                pruner.note_new_file()
         except (HTTPException, limits.UpstreamBusy):
             raise
         except gfs.RunNotFound as exc:
@@ -219,7 +322,8 @@ def api_runs_latest(source: str = "gfs") -> dict:
     return latest_run_info(get_source(source))
 
 
-def _awc_call(fn, *args) -> dict:
+def _awc_call(request: Request, fn, *args) -> dict:
+    limits.CLIENTS.api.take(client_id(request))  # M8b: per-client AWC proxy limit -> 429
     try:
         return fn(*args)
     except ValueError as exc:
@@ -232,6 +336,7 @@ def _awc_call(fn, *args) -> dict:
 
 @app.get("/api/pireps")
 def api_pireps(
+    request: Request,
     bbox: str | None = Query(
         None, description="minLat,minLon,maxLat,maxLon (AWC order); default CONUS 20,-130,55,-60"
     ),
@@ -248,15 +353,16 @@ def api_pireps(
         level = awc.parse_fl(fl)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return awc.filter_fl(_awc_call(awc.pireps, box, age), level)
+    return awc.filter_fl(_awc_call(request, awc.pireps, box, age), level)
 
 
 @app.get("/api/advisories")
 def api_advisories(
+    request: Request,
     type: str = Query("sigmet", description="sigmet (US), isigmet (international) or gairmet (CONUS)"),
 ) -> dict:
     """SIGMET / international SIGMET / G-AIRMET polygons from the AWC Data API as GeoJSON (cached 5 min)."""
-    return _awc_call(awc.advisories, type)
+    return _awc_call(request, awc.advisories, type)
 
 
 @app.get(
@@ -265,6 +371,7 @@ def api_advisories(
     response_class=Response,
 )
 def tile(
+    request: Request,
     layer: str,
     run: str,
     fhr: int,
@@ -273,6 +380,8 @@ def tile(
     y: int,
     level: str | None = Query(None, description="Flight level such as FL340 (only for layers with levels)"),
 ) -> Response:
+    client = client_id(request)
+    limits.CLIENTS.tiles.take(client)  # M8b: every tile request counts (-> 429 over the limit)
     lyr = LAYERS.get(layer)
     if lyr is None:
         raise HTTPException(400, f"unknown layer {layer!r}")
@@ -312,20 +421,63 @@ def tile(
 
     level_dir = level or SURFACE_DIR
     tile_dir = data_dir() / "tiles" / lyr.cache_name() / rid / str(fhr) / level_dir
-    cache = tile_dir / str(z) / str(x) / f"{y}.png"
+    tile_path = tile_dir / str(z) / str(x) / f"{y}.png"
     max_age = 600 if run == "latest" else 86400
     headers = {"Cache-Control": f"public, max-age={max_age}", "X-WOGM-Run": rid}
-    if cache.exists():
-        return Response(cache.read_bytes(), media_type="image/png", headers=headers)
+    try:
+        return Response(tile_path.read_bytes(), media_type="image/png", headers=headers)
+    except OSError:  # not cached yet, pruned a moment ago (M8b) or unreadable: render it
+        pass
     if not grids.tile_intersects_grid(layer_grid(lyr), z, x, y):  # M8a: outside the domain, no download
         return Response(transparent_png(), media_type="image/png", headers=headers)
 
-    png = render_tile(get_field(lyr, rid, fhr, level), lyr, z, x, y)
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    tmp = cache.with_suffix(f".{threading.get_ident()}.part")
-    tmp.write_bytes(png)
-    tmp.replace(cache)
+    def charge_cold() -> None:
+        limits.CLIENTS.cold.take(client)
+
+    png = render_tile(get_field(lyr, rid, fhr, level, on_load=charge_cold), lyr, z, x, y)
+    _store_tile(tile_path, png)
     return Response(png, media_type="image/png", headers=headers)
+
+
+def _store_tile(path: Path, png: bytes) -> None:
+    """Write a rendered tile to the disk cache atomically; best effort (a failed write, e.g. a dir
+    pruned concurrently, only costs a re-render later)."""
+    tmp = path.with_suffix(f".{threading.get_ident()}.part")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_bytes(png)
+        tmp.replace(path)
+    except OSError as exc:
+        log.warning("could not cache tile %s: %s", path, exc)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return
+    pruner.note_new_file()
+
+
+def _docs_enabled() -> None:
+    if not config.settings.docs:
+        raise HTTPException(404, "Not Found")
+
+
+@app.get("/openapi.json", include_in_schema=False)
+def openapi_json() -> JSONResponse:
+    _docs_enabled()
+    return JSONResponse(app.openapi())
+
+
+@app.get("/docs", include_in_schema=False)
+def swagger_docs() -> HTMLResponse:
+    _docs_enabled()
+    return get_swagger_ui_html(openapi_url="/openapi.json", title=f"{app.title} - Swagger UI")
+
+
+@app.get("/redoc", include_in_schema=False)
+def redoc_docs() -> HTMLResponse:
+    _docs_enabled()
+    return get_redoc_html(openapi_url="/openapi.json", title=f"{app.title} - ReDoc")
 
 
 @app.get("/config.js", include_in_schema=False)
