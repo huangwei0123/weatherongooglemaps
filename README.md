@@ -15,12 +15,10 @@ and described in [docs/LEGACY.md](docs/LEGACY.md).
 > **Not for operational use.** This is a hobby/research tile server and is not an
 > authoritative source. Do not use it for flight planning or briefing. Data: NOAA/NWS.
 
-> **Do not expose this server to the internet yet.** Public hosting is intended, but the
-> hardening milestones (M8a: single-flight downloads, bounded run window, domain check;
-> M8b: disk-cache cap, per-client rate limits) are **not done**. Today any client can make
-> the server download arbitrary historic GFS runs, fill the disk with tiles, and stall all
-> tile rendering behind one global download lock. Bind to `127.0.0.1` (the uvicorn default)
-> and use it locally only.
+> **Public hosting:** since M8a/M8b the server bounds its upstream traffic, downloads, run
+> window, disk use and per-client request rates. It still has **no TLS, no auth and no CSP**,
+> runs as **one process only**, and the default OpenStreetMap basemap must not carry real
+> traffic. Read [Deploying publicly](#deploying-publicly) before exposing it.
 
 ![Screenshot: GTG turbulence at FL340 with PIREP symbols coloured like the legend](docs/img/pireps.png)
 
@@ -34,14 +32,14 @@ and described in [docs/LEGACY.md](docs/LEGACY.md).
 
 ## Status
 
-| Item | State (2026-12-11, commit `157e9a1`) |
+| Item | State (2026-12-11, commit `2813222`) |
 |---|---|
-| Tests | 186 pytest tests (offline) + 8 Node unit tests (run by pytest when Node 22+ is installed) |
+| Tests | 262 pytest tests collected (offline), incl. 1 test that runs the 8 Node unit tests when Node 22+ is installed. Local Windows: 259 passed, 3 skipped (symlink cases need the Windows symlink privilege) |
 | Lint | `ruff check` and `ruff format --check` clean |
-| GitHub Actions CI | **Verified green** on `ubuntu-latest` and `windows-latest` (run 48817014940: 186 passed on each, ruff clean) |
-| Leaflet mode | Verified interactively in headless Chrome (CDP) |
+| GitHub Actions CI | **Verified green** on `ubuntu-latest` (260 passed) and `windows-latest` (262 passed), run 48875730752 on `2813222`. Linux collects 2 fewer tests (the junction variants are Windows-only) |
+| Leaflet mode | Verified interactively in headless Chrome (CDP), also under the default rate limits up to a 4K screen (WORKLOG M8b) |
 | Google Maps mode | **UNVERIFIED** (code-reviewed only; no key used in testing) |
-| Public hosting | **Not safe yet** (see the warning above; M8a/M8b pending) |
+| Public hosting | Possible behind a TLS reverse proxy with one worker; see [Deploying publicly](#deploying-publicly) for what is and is not protected |
 
 ## Features
 
@@ -52,12 +50,17 @@ and described in [docs/LEGACY.md](docs/LEGACY.md).
 | DAFS IFI v2 icing probability (`ifi_prob`, %) and severity (`ifi_sev`, trace–severe), FL010–FL300, f001–f018 hourly, CONUS | Working (M4a) |
 | GFS 0.25° 2 m temperature (`t2m`), global, f000–f048 every 3 h | Working |
 | On-demand XYZ PNG tiles z0–z7, `?level=FL340` for flight-level layers, disk cache under `data/tiles/` | Working |
-| Tiles outside the DAFS domain: 200 with a fully transparent PNG | Working (the field is still downloaded once; short-cut planned in M8a) |
+| Tiles outside the DAFS domain: 200 with a fully transparent PNG, computed from the known grid constants without downloading anything | Working (M8a) |
 | Latest-run discovery (GFS on AWS, DAFS on NOMADS); 404 for runs that do not exist upstream | Working |
+| Run window: explicit `run` ids older than the newest 4 GFS / 6 DAFS cycles get 404 before any download | Working (M8a) |
+| Single-flight field loads (one slow download no longer blocks tiles of other fields), at most 4 concurrent downloads, NOMADS 60 / AWS 120 requests per minute; over budget → 503 + `Retry-After` | Working (M8a) |
+| Disk caps (tiles 2 GiB, GRIB 3 GiB) with a background pruner and `python -m wogm.cache prune\|du` | Working (M8b) |
+| Per-client rate limits (tiles, cold field loads, AWC endpoints) → 429 + `Retry-After`; `X-Forwarded-For` only with `WOGM_TRUST_PROXY` | Working (M8b) |
+| gzip for text responses ≥ 1000 bytes (never PNG), `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `WOGM_DOCS=0` hides `/docs` | Working (M8b) |
 | AWC PIREP/AIREP overlay (last 2 h, CONUS), symbols in the GTG/IFI legend colours, popups, optional ±2000 ft filter around the tile layer's flight level | Working (M5, M5b) |
 | PIREP time-window splitting: 2 h fetched as four cached windows, so the AWC 400-report cap applies per window, not to the whole 2 h | Working (M5c). A count above 400 has not yet been observed (only quiet hours tested) |
 | US SIGMET, international SIGMET and G-AIRMET overlays (polygons, freezing-level lines), popups | Working (M5) |
-| `/api/pireps` and `/api/advisories` GeoJSON endpoints, server-side cache, upstream guard (20 requests/min), stale copy on AWC errors | Working (M5, M5c) |
+| `/api/pireps` and `/api/advisories` GeoJSON endpoints, server-side cache, single-flight per request, upstream guard (20 requests/min), stale copy on AWC errors; PIREP windows fetched concurrently | Working (M5, M5c, M8a) |
 | Panel: layer, level, forecast slider, "Run … · Valid …" label, opacity, legend, overlay toggles, symbol key, "Not for operational use" footer | Working |
 | Collapsible panel (`panel=0\|1`, remembered in `localStorage`; collapsed by default below 600 px width) | Working (M5b) |
 | Layer switch keeps the **valid time** (nearest forecast hour of the new layer), the level when offered, and resets opacity to the layer default unless pinned | Working (M5b) |
@@ -68,12 +71,12 @@ and described in [docs/LEGACY.md](docs/LEGACY.md).
 | CLIs to pre-fetch records: `python -m wogm.gfs fetch`, `python -m wogm.dafs fetch` | Working |
 | Legacy code archived in `legacy/`, MIT licence, `.gitattributes` (LF line endings) | Done |
 | Alaska IFI layer, GTG components (CAT/MWT/CIT), column-max EDR | Not done (M4a stretch; ingest code for AK and column max exists, no layer) |
-| M8a/M8b hardening: single-flight downloads, run window, domain short-cut, cache cap, per-client limits, gzip | Planned (next) |
-| M6 embeddable tile API: opt-in CORS, TileJSON, MapLibre/OpenLayers examples | Planned |
+| M6 embeddable tile API: opt-in CORS, TileJSON, MapLibre/OpenLayers examples, `Cache-Control` on the JSON endpoints | Planned (next) |
 | M4b GTG-N 15-minute turbulence nowcast layer | Planned |
 | M7 open verification of DAFS GTG/IFI (and GTG-N) against PIREPs | Planned |
 | M4 GFS flight-level wind and temperature; M7x optional global GFS GTG-style diagnostic | Planned (low priority) |
-| M8 scheduled ingest, configurable basemap, container | Planned |
+| M8 scheduled ingest, configurable basemap, `.env.example`, container | Planned |
+| TLS, authentication, Content-Security-Policy, multi-worker limits | Not planned in code (use a reverse proxy for TLS; CSP later, with hosting) |
 
 ## Quick start
 
@@ -97,7 +100,8 @@ uv run uvicorn wogm.app:app --port 8000
 
 Open <http://127.0.0.1:8000/>. Each layer's first tile downloads one GRIB2 record
 (GFS 2 m temperature about 0.9 MB, DAFS one level about 1 MB) into `data/`. Later
-requests come from the cache. Keep the default host `127.0.0.1` (see the warning above).
+requests come from the cache. uvicorn binds to `127.0.0.1` by default; keep it that way
+unless you follow [Deploying publicly](#deploying-publicly).
 
 Example pages:
 
@@ -156,10 +160,19 @@ curl -s "http://127.0.0.1:8000/api/advisories?type=isigmet"
 | `GET /api/pireps` | `bbox=minLat,minLon,maxLat,maxLon` (default `20,-130,55,-60`, rounded outward to whole degrees); `age=1..6` hours (default 2); `fl=FL340` (optional ±2000 ft filter) | GeoJSON points + `metadata` (`count`, `window`, `windows[]`, `truncated`, `incomplete`, `stale`, …) |
 | `GET /api/advisories` | `type=sigmet\|isigmet\|gairmet` (default `sigmet`) | GeoJSON polygons/lines + `metadata` |
 
-Errors: 400 for bad parameters, 502 when AWC fails and nothing is cached, 503 when the
-server's own AWC request budget is exhausted. Details in
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#http-api). FastAPI's interactive API docs are at
-<http://127.0.0.1:8000/docs>.
+FastAPI's interactive API docs are at <http://127.0.0.1:8000/docs> (also `/redoc`,
+`/openapi.json`; all three answer 404 with `WOGM_DOCS=0`).
+
+#### Status codes
+
+| Code | Meaning | Typical causes | `Retry-After` |
+|---|---|---|---|
+| 400 | Your request is malformed | Unknown layer in a tile URL; `run` not `latest`/`YYYYMMDDHH` or not on the source's cycle (GFS every 6 h); `?level=` on a surface layer; bad `bbox`, `fl`, `age` (outside 1–6) or advisory `type` | – |
+| 404 | It does not exist here | `z > 7` or `x`/`y` out of range; `fhr` or level not offered by the layer; **run outside the served window** (`run … outside the served window (4 newest GFS 0.25° runs: …)`); run missing upstream; unknown legend/source; `/docs` etc. with `WOGM_DOCS=0` | – |
+| 422 | FastAPI validation | Non-integer path or query values (e.g. `age=1.5`, `fhr=a`) | – |
+| 429 | **You** sent too many requests | One of your per-client buckets (tiles, cold field loads, AWC endpoints) is empty. Nothing was sent upstream | yes, seconds until enough tokens are back |
+| 502 | Upstream failed | A GRIB download or decode failed; AWC failed and no cached copy exists | – |
+| 503 | **The server** is busy or cannot reach upstream | NOMADS/AWS request budget exhausted or no download slot free within 15 s; the AWC guard (20/min) exhausted without a cached copy; latest run unknown and nothing cached | yes for budget/slot exhaustion; **no** for the AWC guard and the "latest run unknown" case |
 
 ### Optional: pre-fetch data
 
@@ -175,18 +188,48 @@ uv run python -m wogm.dafs fetch --latest --product ifi --fhr 1 --var ICPRB --fl
 
 Both print the run id (e.g. `2026121018`) on stdout and file paths and sizes on stderr.
 The GFS CLI writes `data/gfs/<run>/manifest.json`, which `/api/runs/latest?source=gfs`
-prefers while it is younger than 48 h. DAFS `latest` in the server is the newest cycle that
-already has GTG **and** IFI f018, so it can be an hour or two older than the CLI's `--latest`.
-NOMADS keeps only about 2 days of DAFS, so older explicit runs return 404.
+prefers while the run is younger than 48 h. **Caveat:** such a manifest pins GFS "latest" to
+that run, and the run window is counted back from it, so newer upstream GFS runs answer 404
+("outside the served window") until the manifest ages out. Delete
+`data/gfs/<run>/manifest.json` to go back to upstream discovery.
+
+DAFS `latest` in the server is the newest cycle that already has GTG **and** IFI f018, so it
+can be an hour or two older than the CLI's `--latest` (a CLI run newer than the server's
+`latest` is outside the served window until the server catches up). The server serves only
+the newest 6 DAFS cycles; NOMADS itself keeps about 2 days. The CLIs count against the same
+kind of NOMADS/AWS budgets, but per process.
 
 ### Configuration
 
-Server: environment variables (no `.env` file is read).
+Server: environment variables, read **once at startup** (restart to change them). No `.env`
+file is read (`.env.example` is planned in M8); set them in your shell or service manager.
+Empty or unset → default. A value that is not an integer, or out of bounds, stops the server
+at import with a `ValueError` naming the variable. Source: `wogm/config.py`, except
+`WOGM_DATA_DIR` (`wogm/gfs.py`).
 
-| Variable | Default | Effect |
-|---|---|---|
-| `WOGM_DATA_DIR` | `<repo>/data` | Root of the GRIB and tile caches |
-| `WOGM_GTG_EAST_EDGE_MASK` | `12` | GTG east-edge mask width in grid cells, `0` (off) to `200` |
+| Variable | Default | Bounds | Meaning |
+|---|---|---|---|
+| `WOGM_DATA_DIR` | `<repo>/data` | any path (not validated) | Root of the GRIB and tile caches (`gfs/`, `dafs/`, `tiles/`) |
+| `WOGM_KEEP_RUNS_GFS` | `4` | 1–200 | Served run window: newest N GFS cycles (6-hourly, so 24 h). Older explicit runs → 404 |
+| `WOGM_KEEP_RUNS_DAFS` | `6` | 1–200 | Same for DAFS (hourly, so 6 h) |
+| `WOGM_KEEP_RUNS_GTGN` | `8` | 1–200 | Same for GTG-N. **No effect yet**: the GTG-N source arrives with M4b |
+| `WOGM_NOMADS_PER_MIN` | `60` | 1–10 000 | Process-wide budget of HTTP requests to `*.ncep.noaa.gov` per sliding minute (NOMADS allows 120/IP) |
+| `WOGM_AWS_PER_MIN` | `120` | 1–10 000 | Same for `*.amazonaws.com` (GFS) |
+| `WOGM_MAX_CONCURRENT_DOWNLOADS` | `4` | 1–64 | Field loads (download + decode) running at once; a request waits up to 15 s for a slot, then 503 |
+| `WOGM_GTG_EAST_EDGE_MASK` | `12` | 0–200 | GTG east-edge mask width in grid cells (0 = off) |
+| `WOGM_TILE_CACHE_MB` | `2048` | 1–10 000 000 | Cap of `data/tiles` in MiB (allocated size) |
+| `WOGM_GRIB_CACHE_MB` | `3072` | 1–10 000 000 | Cap of `data/gfs` + `data/dafs` together, in MiB |
+| `WOGM_TILE_RATE_PER_MIN` | `1200` | 1–1 000 000 | Per client: refill rate of the tile bucket (every `/tiles` request, cached or not, valid or not) |
+| `WOGM_TILE_BURST` | `600` | 1–1 000 000 | Per client: tile bucket size (requests that may arrive at once) |
+| `WOGM_COLD_TILE_PER_MIN` | `30` | 1–1 000 000 | Per client: field loads per minute (charged only to the request that actually loads a field; burst = same value) |
+| `WOGM_API_RATE_PER_MIN` | `30` | 1–1 000 000 | Per client: `/api/pireps` + `/api/advisories` per minute (burst = same value) |
+| `WOGM_TRUST_PROXY` | `0` | 0–5 | Number of trusted reverse proxies. `0`: limit by the TCP peer address, ignore `X-Forwarded-For`. `N ≥ 1`: use the N-th `X-Forwarded-For` entry **from the right** (the address the outermost trusted proxy saw); fewer entries or a non-IP entry → TCP peer |
+| `WOGM_DOCS` | `1` | `1/true/yes/on` or `0/false/no/off` | Serve `/docs`, `/redoc`, `/openapi.json`; `0` → 404 |
+
+The tile defaults (burst 600, 1200/min) were raised by user decision from the planned 120/600,
+which produced 429s on a 4K page load, fast zoom/pan and hour-by-hour slider stepping
+(WORKLOG M8b). Fixed values that are not env vars: download-slot wait 15 s, pruning every
+600 s or 500 new files, at most 10 000 tracked clients.
 
 Browser (optional, Google Maps): the git-ignored `web/config.local.js`.
 
@@ -223,11 +266,107 @@ The Google tile overlay is drawn only up to **zoom 7** and hidden above (with a 
 `ImageMapType` cannot upscale a parent tile like Leaflet's `maxNativeZoom`. AWC overlays use
 `google.maps.Data` with an `InfoWindow`. Attribution is a custom map control.
 
+## Disk cache
+
+```sh
+uv run python -m wogm.cache du       # size of the tile and GRIB caches vs their caps
+uv run python -m wogm.cache prune    # prune both caches now (the server also does this itself)
+```
+
+Both honour `WOGM_DATA_DIR`, `WOGM_TILE_CACHE_MB` and `WOGM_GRIB_CACHE_MB`. The server prunes
+in a background thread at startup, then every 10 min or after 500 new cache files. A cache
+can exceed its cap between passes. When it is above 90 % of the cap, pruning deletes, until
+it is at or below 90 %:
+
+1. files of runs **outside the served window** (and tile dirs of old layer variants such as the
+   pre-mask `data/tiles/gtg_edr/`), oldest first;
+2. then the oldest remaining files by modification time (`manifest.json` is kept here).
+
+Under 90 % nothing is deleted, not even out-of-window runs (they are no longer served anyway).
+Safety: only regular files inside the data dir are deleted (every path is resolved and
+checked); symlinks and Windows junctions are never followed or deleted, and a cache root that
+is a link is skipped; `*.part` files younger than 1 h are kept; locked files are skipped.
+Other directories under the data dir are never touched. Details:
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#disk-caches-and-pruning).
+
+## Deploying publicly
+
+**What is protected now (M8a/M8b)**
+
+| Risk | Protection |
+|---|---|
+| Downloading arbitrary historic runs (the AWS GFS archive spans years) | Run window: explicit runs outside the newest 4 GFS / 6 DAFS cycles → 404 before any download |
+| Out-of-domain DAFS tiles triggering downloads | Transparent tile computed from grid constants, no download, not cached |
+| Hammering NOAA | Process-wide budgets (NOMADS 60/min, AWS 120/min, AWC 20/min), 4 concurrent downloads, single-flight loads; over budget → 503 + `Retry-After` |
+| One slow download stalling everything | Per-field locks; warm fields render while another downloads |
+| Filling the disk | Tile cap 2 GiB, GRIB cap 3 GiB, background pruner |
+| One client exhausting shared budgets | Per-client buckets: tiles 600 burst / 1200 per min, field loads 30/min, AWC endpoints 30/min → 429 + `Retry-After` |
+| Content sniffing, referrer leaks | `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin` on every response |
+| Payload size | gzip for responses ≥ 1000 bytes (JSON, JS, CSS, HTML), never PNG |
+
+**What is NOT protected**
+
+- **No TLS.** uvicorn serves plain HTTP; terminate TLS in a reverse proxy.
+- **No authentication.** Every endpoint is public.
+- **Single process only.** Budgets, buckets, download slots, field cache and the pruner live in
+  one process. With `--workers N` each worker has its own (N × the budgets, N pruners). Run
+  **one** uvicorn worker.
+- **No Content-Security-Policy yet** (the unpkg/Google scripts need one written with the hosting setup).
+- **Not rate-limited per client:** `/api/layers`, legends, `/api/runs/latest`, `/config.js` and
+  static files (`/api/runs/latest` discovery is still covered by the upstream budgets and a 10 min cache).
+  Each IP address is its own bucket, so a client with many addresses (e.g. an IPv6 prefix) gets many buckets.
+- **Basemap.** The default `tile.openstreetmap.org` basemap is not allowed for heavy or
+  production use under the [OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/).
+  A configurable basemap is planned (M8); until then real traffic needs a code change in
+  `web/main.js` or Google mode, which is **UNVERIFIED**.
+- **Not for operational use**, whatever the hosting.
+
+**Recommended setup**
+
+One uvicorn worker on `127.0.0.1`, behind a TLS-terminating reverse proxy on the same host:
+
+```sh
+export WOGM_TRUST_PROXY=1             # one proxy in front: use the X-Forwarded-For entry it added
+export WOGM_DOCS=0                    # hide /docs, /redoc, /openapi.json
+export WOGM_DATA_DIR=/var/lib/wogm    # persistent, writable by the service user (placeholder path)
+uv run uvicorn wogm.app:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+- Only set `WOGM_TRUST_PROXY` when the app port is reachable **only** by the proxy. Otherwise a
+  client can send its own `X-Forwarded-For` and pick any bucket.
+- Without `WOGM_TRUST_PROXY` and with the proxy on another host, every client shares the proxy's bucket.
+- uvicorn itself (0.56) already rewrites the client address from `X-Forwarded-For` for peers in
+  `--forwarded-allow-ips` (default `127.0.0.1,::1`), so behind a local proxy the per-client
+  limits key on the real client either way. This was read from the uvicorn source, not tested here.
+
+Proxy examples (**examples only, not tested here**; `tiles.example.org` is a placeholder):
+
+```caddy
+# Caddyfile: automatic HTTPS, sets X-Forwarded-For
+tiles.example.org {
+    reverse_proxy 127.0.0.1:8000
+}
+```
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name tiles.example.org;
+    # ssl_certificate / ssl_certificate_key ...
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
 ## Project layout
 
 | Path | Contents |
 |---|---|
-| `wogm/` | Python package: `gfs.py` (GFS fetch, idx, manifest, CLI), `dafs.py` (DAFS fetch/open, CLI), `awc.py` (AWC Data API client, PIREP windows, GeoJSON normalisers), `sources.py` (run rules, latest-run discovery), `layers.py` (layer registry, legends, edge mask), `grids.py` (lat/lon and projected samplers, pyproj), `render.py` (tile math, colouring, PNG), `app.py` (FastAPI) |
+| `wogm/` | Python package: `gfs.py` (GFS fetch, idx, manifest, CLI), `dafs.py` (DAFS fetch/open, CLI), `awc.py` (AWC Data API client, PIREP windows, GeoJSON normalisers), `sources.py` (run rules, latest-run discovery), `layers.py` (layer registry, legends, edge mask), `grids.py` (lat/lon and projected samplers, pyproj), `render.py` (tile math, colouring, PNG), `config.py` (`WOGM_*` settings), `limits.py` (single-flight locks, upstream budgets, download slots, per-client buckets), `cache.py` (disk-cache pruning, CLI), `app.py` (FastAPI, middleware) |
 | `web/` | Front-end ES modules: `index.html`, `main.js` (Leaflet or Google adapters, controls), `overlays.js` (AWC overlays, symbols, popups), `util.js` (pure helpers: valid time, panel, opacity, debounce), `style.css`, `img/` (PIREP SVG icons), `config.example.js` |
 | `tests/` | pytest suite (offline); `fixtures/` (GFS/DAFS `.idx` excerpts, recorded AWC JSON); `web/*.test.mjs` (Node built-in test runner) |
 | `.github/workflows/ci.yml` | CI: `uv sync --locked`, `ruff check`, `pytest` (incl. Node tests) on Ubuntu and Windows |

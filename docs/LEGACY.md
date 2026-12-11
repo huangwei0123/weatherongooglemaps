@@ -31,12 +31,12 @@ the table below are relative to `legacy/`.
 - **Google Maps features were removed:** `signed_in`, `sensor`,
   `FusionTablesLayer`, `HeatmapLayer` (decommissioned May 2026) and `MarkerImage`.
 
-## Status of each part (2026-12-10, after M4a)
+## Status of each part (2026-12-11, after M8b)
 
 | Legacy part | Status | Replacement |
 |---|---|---|
 | GFS ingest | **Rewritten** | `wogm/gfs.py`: Python 3, AWS `.idx` byte ranges, NOMADS fallback, cfgrib instead of NetCDF conversion |
-| Tile pre-generation + ToD (NCL, G-WAN, shm/semaphores) | **Rewritten** | `wogm/render.py` + `wogm/grids.py` + `wogm/app.py`: in-process numpy/matplotlib/Pillow rendering on request, disk cache, XYZ addressing |
+| Tile pre-generation + ToD (NCL, G-WAN, shm/semaphores) | **Rewritten** | `wogm/render.py` + `wogm/grids.py` + `wogm/app.py`: in-process numpy/matplotlib/Pillow rendering on request, disk cache, XYZ addressing. The old shared-memory queue with a fixed pool of NCL workers is replaced by in-process single-flight locks per field and 4 bounded download slots (M8a), and the old `delete_image.py` clean-up by a size-capped background pruner (M8b) |
 | `eKeys*.json` (available times, hours, zooms) | **Rewritten** | `/api/layers` (levels, fhrs, legend) and `/api/runs/latest?source=` |
 | Front-ends | **Rewritten** | `web/`: plain ES module, Leaflet/OSM by default, optional Google `ImageMapType` (UNVERIFIED). Layer, level, forecast-slider, opacity and legend controls (M3, M4a, M5b) and AWC overlay toggles (M5) take the place of the old `uvmap` menus and slider |
 | `app.py` Flask stub | **Archived** | `git mv` to `legacy/app.py` (M1). `wogm/app.py` replaces it. |

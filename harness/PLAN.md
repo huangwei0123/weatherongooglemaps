@@ -14,7 +14,7 @@ Re-checked 2026-12-10 against `reactivate/M5` @ `a0a1949` (clean).
 
 | Component | Tech | Deps | Runs today? | Action |
 |---|---|---|---|---|
-| `wogm/` (gfs, dafs, sources, grids, layers, render, awc, app; 1.9 k lines) | Python 3.12, uv, FastAPI 0.166 / Starlette 1.10, xarray/cfgrib/eccodes, pyproj 3.8, numpy, matplotlib, Pillow, httpx | AWS `noaa-gfs-bdp-pds`, NOMADS (GFS fallback, DAFS), AWC Data API | **Yes**: 186 tests at M5c (227 after M8a), ruff clean, fresh clone OK (evaluator, rows 1–13) | Extend: M8b, M6, M4b, M7, M4, M8 |
+| `wogm/` (gfs, dafs, sources, grids, layers, render, awc, config, limits, cache, app) | Python 3.12, uv, FastAPI 0.166 / Starlette 1.10, xarray/cfgrib/eccodes, pyproj 3.8, numpy, matplotlib, Pillow, httpx | AWS `noaa-gfs-bdp-pds`, NOMADS (GFS fallback, DAFS), AWC Data API | **Yes**: 262 tests at M8b (CI green on Ubuntu + Windows), ruff clean, fresh clone OK (evaluator, rows 1–13) | Extend: M6, M4b, M7, M4, M8 |
 | `web/` (index.html, main.js, overlays.js, style.css, img/*.svg) | ES modules; Leaflet 1.9.4 + OSM default; Google `importLibrary` optional | OSM tiles (dev only), Google Maps JS (optional key) | **Yes (Leaflet)**, interactively verified (rows 14–21); Google mode UNVERIFIED | Fix UX (M5b), add examples (M6) |
 | `tests/` (8 files, conftest blocks network) | pytest, idx/AWC fixtures | none (offline) | Yes | Extend per milestone |
 | `.github/workflows/ci.yml` | uv + ruff + pytest, Ubuntu + Windows | GitHub Actions | **Verified green** on Ubuntu + Windows (run 48817014940, since 157e9a1) | Keep |
@@ -105,7 +105,7 @@ Conventions: Python 3.12 via `uv`; downloads only under the git-ignored `data/` 
 | M5b — Overlay and slider UX fixes (front-end) | DONE | `be3a936` (docs `139d6e6`) |
 | M5c — PIREP window splitting, GTG east-edge mask | DONE ("> 400" UNVERIFIED in quiet hours) | `157e9a1` (docs `139d6e6`) |
 | M8a — Single-flight downloads, bounded upstream traffic | DONE | `0764e34` |
-| M8b — Disk-cache cap, per-client rate limits, gzip, basic headers | DONE (uncommitted; tile-limit defaults: see WORKLOG) | – |
+| M8b — Disk-cache cap, per-client rate limits, gzip, basic headers | DONE (tile defaults 600 burst / 1200 per min by user decision; CI green run 48875730752) | `2813222` |
 
 Details live in `harness/WORKLOG.md`. Retired numbers: M6-old (merged into M5). The old M7 global GFS diagnostic is replaced by the new M7 below (decision 3).
 

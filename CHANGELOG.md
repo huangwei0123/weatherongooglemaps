@@ -4,15 +4,68 @@ One entry per completed milestone (source: `harness/WORKLOG.md`). Newest first.
 
 ## [Unreleased]
 
-Planned (round-3 plan), in this order: **M8a** single-flight downloads, run window,
-domain short-cut, upstream budgets · **M8b** disk-cache cap, per-client rate limits,
-gzip, basic headers · **M6** embeddable tile API (opt-in CORS, TileJSON, MapLibre /
-OpenLayers / Leaflet examples) · **M4b** GTG-N 15-minute nowcast layer · **M7** open
-verification of DAFS GTG/IFI (and GTG-N) against PIREPs · **M4** GFS flight-level wind
+Planned (round-3 plan), in this order: **M6** embeddable tile API (opt-in CORS, TileJSON,
+MapLibre / OpenLayers / Leaflet examples) · **M4b** GTG-N 15-minute nowcast layer · **M7**
+open verification of DAFS GTG/IFI (and GTG-N) against PIREPs · **M4** GFS flight-level wind
 and temperature · **M8** scheduled ingest, configurable basemap, container. Optional
 **M7x**: global GFS GTG-style diagnostic as a labelled comparison product.
 
-Until M8a/M8b land, the server is **not safe to expose publicly**.
+- Docs brought up to date with M8a/M8b: README "Deploying publicly" (replaces the
+  "do not expose" warning), complete `WOGM_*` settings table, status codes, disk-cache
+  pruning; `docs/ARCHITECTURE.md` limits/caches/middleware; `docs/DEVELOPMENT.md` new tests.
+
+## M8b: Disk-cache cap, per-client rate limits, gzip, security headers (2026-12-11), commit `2813222`
+
+- New `wogm/cache.py`: size scan of `data/tiles` and `data/gfs` + `data/dafs` (allocated
+  bytes) and pruning to 90 % of the cap: first runs outside the served window and stale layer
+  variants (pre-mask `gtg_edr/`), then the oldest files. Background `Pruner` thread
+  (startup, every 10 min or 500 new files). CLI `python -m wogm.cache prune|du`.
+  Deletes only regular files inside the data dir; never follows or deletes symlinks/junctions;
+  keeps young `*.part` files and `manifest.json`.
+- `wogm/limits.py`: per-client token buckets (`ClientLimiter`, LRU-bounded at 10 000 clients)
+  for all tiles, cold field loads and the AWC endpoints → **429** + `Retry-After` (distinct
+  from the 503 for a busy upstream). `client_ip`: `X-Forwarded-For` only with
+  `WOGM_TRUST_PROXY=N` (hop count 0–5, N-th entry from the right).
+- `wogm/app.py`: `GZipMiddleware` (≥ 1000 bytes, level 6, PNG excluded),
+  `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin` on
+  every response, `/docs` `/redoc` `/openapi.json` hidden with `WOGM_DOCS=0`; cached-tile
+  reads and GRIB loads tolerate pruning; tile cache writes are best effort.
+- New settings: `WOGM_TILE_CACHE_MB` (2048), `WOGM_GRIB_CACHE_MB` (3072),
+  `WOGM_TILE_RATE_PER_MIN` (1200), `WOGM_TILE_BURST` (600), `WOGM_COLD_TILE_PER_MIN` (30),
+  `WOGM_API_RATE_PER_MIN` (30), `WOGM_TRUST_PROXY` (0), `WOGM_DOCS` (1). The tile defaults
+  were raised by user decision from the planned 120 burst / 600 per min, which produced 429s
+  on a 4K page load, fast zoom/pan and hourly slider stepping; 600/1200 measured none.
+- Tests: 259 passed + 3 skipped on Windows (symlink cases need a privilege), 260 on Linux;
+  CI run 48875730752 green (ubuntu 260 passed, windows 262 passed).
+- Verified: prune of a 10.7 MB tile copy with a 1 MB cap → 0.9 MB; gzip on
+  `/api/advisories`; 40 SIGMET calls → 30 × 200, 10 × 429, one upstream GET.
+
+## M8a: Single-flight downloads and bounded upstream traffic (2026-12-11), commit `0764e34`
+
+- New `wogm/config.py`: frozen `Settings` from `WOGM_*` env vars with bounds
+  (`WOGM_KEEP_RUNS_GFS` 4, `_DAFS` 6, `_GTGN` 8, `WOGM_NOMADS_PER_MIN` 60,
+  `WOGM_AWS_PER_MIN` 120, `WOGM_MAX_CONCURRENT_DOWNLOADS` 4; `WOGM_GTG_EAST_EDGE_MASK`
+  moved here). `WOGM_DATA_DIR` stays in `wogm/gfs.py`.
+- New `wogm/limits.py`: per-key single-flight locks, sliding-window NOMADS/AWS budgets charged
+  per HTTP request by an httpx hook, bounded download slots (wait 15 s). Exhaustion → **503**
+  + `Retry-After`.
+- `wogm/app.py`: no global lock during I/O (a warm tile during a cold download ~0.03 s, was
+  ~0.6 s); explicit runs outside the newest N cycles → **404** "outside the served window"
+  before any download; tiles outside the DAFS grid → transparent PNG without a field load
+  (`grids.tile_intersects_grid`, `KNOWN_GRIDS`), not written to disk.
+- `wogm/awc.py`: single-flight per (endpoint, params); PIREP windows fetched concurrently
+  (cold load 0.64 s, was 5.4 s), still 4 upstream requests.
+- Upstream timeouts lowered: GFS 30 → 20 s, DAFS 60 → 30 s.
+- `web/overlays.js`: truncation status now reads "(a time window hit the AWC 400 cap; its
+  oldest reports are missing)".
+- Tests: 227 (was 186).
+- Known caveat: a pre-fetched GFS manifest younger than 48 h pins "latest" and so narrows the
+  run window (newer upstream runs → 404 until it ages out).
+
+## Docs (2026-12-11), commit `139d6e6`
+
+README, CHANGELOG and `docs/` brought up to date through M5c (PIREP windows, GTG east-edge
+mask, `eccodeslib` on Linux/macOS, URL parameters, 186 tests).
 
 ## M5c: PIREP window splitting, GTG east-edge mask, Linux ecCodes for CI (2026-12-11), commit `157e9a1`
 

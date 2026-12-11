@@ -98,6 +98,21 @@ Not used: the bulk cache file `https://aviationweather.gov/data/cache/aircraftre
 (an alternative to window splitting) and the AWC `level`/`inten`/`hazard` filters (filtering is done
 locally so the cache stays shared).
 
+## Upstream budgets (M8a)
+
+How `wogm` bounds its own traffic per process (all limits configurable, see the README
+[Configuration](../README.md#configuration)):
+
+| Upstream | Budget | Other bounds |
+|---|---|---|
+| NOMADS (`ncep.noaa.gov` and subdomains: DAFS, GFS filter fallback) | 60 requests per sliding minute (`WOGM_NOMADS_PER_MIN`), half the published 120/IP | Run window: newest 6 DAFS cycles; timeout 30 s (DAFS) |
+| AWS Open Data (`*.amazonaws.com`: GFS) | 120 requests per sliding minute (`WOGM_AWS_PER_MIN`), a `wogm` choice (no AWS limit was checked for this round) | Run window: newest 4 GFS cycles (the bucket holds a multi-year archive); timeout 20 s |
+| Both | At most 4 concurrent field loads (`WOGM_MAX_CONCURRENT_DOWNLOADS`); single-flight per field; no download for tiles outside the DAFS domain | Exhausted → HTTP 503 + `Retry-After`; the request is not sent |
+| aviationweather.gov | 20 requests per sliding minute (AWC allows 100) | Per client: 30 `/api/pireps` + `/api/advisories` calls per minute (`WOGM_API_RATE_PER_MIN`) |
+
+Budgets are charged per real HTTP request by an httpx hook, so the GFS/DAFS CLIs count too
+(within their own process). With several server processes each has its own budget.
+
 ## Update cadence
 
 | Source | Cadence |
@@ -115,7 +130,7 @@ locally so the cache stays shared).
 | NOAA GFS (NCEP) | US Government work, generally no copyright restrictions. NOAA asks to be credited as the source and that use does not imply NOAA endorsement. | Attribution "Weather: NOAA GFS" (linked to the NCEP GFS page) in Leaflet's attribution control and in a custom Google control. |
 | NOAA/NWS DAFS (GTG v4, IFI v2) | Same as other NWS/NCEP data: public, credit NOAA/NWS, no endorsement implied. Not a certified briefing product as served here. | Attribution "Weather: NOAA/NWS DAFS (GTG v4, IFI v2)" for DAFS layers. The page footer says "Not for operational use. Data: NOAA." |
 | AWS Open Data (NODD) | Data stays under NOAA's terms. Access is anonymous and free. | Anonymous HTTPS, User-Agent `wogm/0.1 (GFS tile viewer)` |
-| NOMADS | Public. Heavy or abusive clients get throttled or blocked. | GFS: fallback only. DAFS: one ~1 MB Range request per (run, product, fhr, variable, level), cached on disk. User-Agent `wogm/0.1 (aviation weather tile viewer)`. Never fetches whole files. |
+| NOMADS | Public. Heavy or abusive clients get throttled or blocked; an NCEP notice of 2021 sets 120 hits/min per IP across the NOMADS/FTP hosts (whether that number is still current was not confirmed). | GFS: fallback only. DAFS: one ~1 MB Range request per (run, product, fhr, variable, level), cached on disk. Every request (idx, Range GET, HEAD probe) is charged to a process-wide budget of 60/min (`WOGM_NOMADS_PER_MIN`). User-Agent `wogm/0.1 (aviation weather tile viewer)`. Never fetches whole files. |
 | aviationweather.gov (NWS AWC) | US Government data, public; credit NOAA/NWS AWC, no endorsement implied. API page: 100 requests/min, at most 400 results per response, a custom User-Agent requested, CORS not permitted (hence the server-side proxy). | Attribution "Reports: NOAA/NWS AWC" whenever an overlay is on. User-Agent `wogm/0.1 (aviation weather tile viewer)`. Own guard of 20 upstream requests/min, 5 min / 1 h caches. GFA EDR thresholds cited. |
 | OpenStreetMap | Data under ODbL. Attribution "© OpenStreetMap contributors" is required. The tile usage policy allows light use and forbids heavy or production use of `tile.openstreetmap.org`. | Attribution shown. Switch to a hosted provider or self-hosted tiles before any public deployment (configurable basemap planned M8). |
 | Leaflet | BSD-2-Clause | Loaded from unpkg with Subresource Integrity hashes |
