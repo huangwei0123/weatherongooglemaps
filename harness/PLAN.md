@@ -1,275 +1,252 @@
-# Re-activation plan (round 2, 2026-12-10)
+# Re-activation plan (round 3, 2026-12-10)
 
 ## Summary
-- M1 (GFS 2 m temperature XYZ tiles from FastAPI) and M1a (free Leaflet + OSM map, now the default; Google Maps optional) are DONE and committed (`ce4c8e1`, docs and evaluation in `e07fcfc`). The evaluator confirmed 15/18 checks. Open items: a missing README image, stale wording, and Google mode, which is still UNVERIFIED.
-- New scope, per the evaluation: **open, self-hosted aviation-hazard tiles from public NOAA data**, for developers, self-hosters and aviation-weather hobbyists or researchers. Not a consumer map and not a briefing tool ("not for operational use").
-- Next: M2 (archive, hygiene, MIT `LICENSE`, provider-neutral wording), M2b (ruff, CI, small API fixes), M3 (time slider and legend), **M4a (NOAA DAFS GTG v4 turbulence + IFI icing tiles, CONUS; grid verified)**, M5 (PIREP + SIGMET/G-AIRMET, merged), M4 (FL winds/temperature), M7 (global GTG-style diagnostics benchmarked against DAFS), M8 (hardening).
-- Progress (2026-12-10): M2, M2b, M3, M4a and M5 are DONE (see the milestone headings and `harness/WORKLOG.md`); 160 offline tests pass. Next: M4.
-- DAFS was verified read-only on 2026-12-10. It is a 3 km Lambert conformal grid (HRRR CONUS: 1799×1059, sphere R = 6371229 m). pyproj 3.8.0 reproduces the GRIB lat/lon to 1e-11 grid cells. Records are fetched by `.idx` byte range at about 1 MB per level.
-- The old key was deleted by the user (no rotation pending). Ownership is confirmed (all code is the user's own). Only three items need the user: CLAUDE.md edits, branch strategy, and an optional Maps key for verification.
+- DONE and committed: M1/M1a (`ce4c8e1`), M2 (`2aa685e`), M2b (`f3d8934`), M3 (`43d3af9`), M4a (`0cbf84e`), M5 (`df83194`); docs `0edd59c`, round-2 evaluation `a0a1949`. 160 offline tests pass; Google mode and CI stay UNVERIFIED (no key, branch not pushed).
+- Pitch narrowed per the evaluation: **open, self-hosted NOAA 3 km turbulence and icing tiles (DAFS GTG, IFI, GTG-N) plus open PIREP verification of those products.** No new generic overlays; the global GFS diagnostic is proposed for dropping (Jetcalm already does it openly).
+- Order: M5b (UI fixes) → M5c (PIREP window, GTG edge mask) → M8a (single-flight + download bounds) → M8b (cache cap, per-client limits, gzip) → M6 (embeddable API) → M4b (GTG-N) → M7 (DAFS/GTG-N vs PIREP verification) → M4 (FL winds/temp) → M8 (ingest loop, container).
+- GTG-N verified read-only today: 51 EDPARM levels on the exact DAFS CONUS grid, no `.idx`, HTTP Range and multipart ranges work, so a header walk of about 15 KB indexes a file. AWC `pirep?date=` works and reaches at least 9 days back.
+- Six user decisions, all with defaults that apply if the user says nothing: push for CI, hosting intent, drop the GFS diagnostic, CORS default, M8a limits, and the order/splits.
 
 ## Inventory
 
-Status re-checked 2026-12-10 against `reactivate/M1` @ `e07fcfc`.
+Re-checked 2026-12-10 against `reactivate/M5` @ `a0a1949` (clean).
 
 | Component | Tech | Deps | Runs today? | Action |
 |---|---|---|---|---|
-| **New: `wogm/` (gfs.py, dafs.py, sources.py, grids.py, layers.py, render.py, awc.py, app.py)** | Python 3.12, uv, FastAPI, xarray/cfgrib/eccodes, pyproj, numpy, matplotlib, Pillow, httpx | AWS `noaa-gfs-bdp-pds` (primary), NOMADS filter (fallback), NOMADS DAFS, AWC Data API | **Yes**: 160 tests pass after M5 (33 at the evaluator build check, 2026-12-09); tiles render | Extend (M4, M7, M8) |
-| **New: `web/` (index.html, main.js, style.css, config.example.js)** | ES module; Leaflet 1.9.4 (unpkg, SRI) + OSM by default; Google `importLibrary` + `ImageMapType` optional | OSM tile server (dev use only), Google Maps JS (optional key) | **Yes (Leaflet)**; Google mode UNVERIFIED (no key) | Extend (M3+) |
-| **New: `tests/`** | pytest, synthetic fields, `tests/fixtures/sample.idx` | none (offline) | Yes | Extend |
-| GFS ingest: `gfs/get_gfs_data.py/.sh`, `gen_nc.sh`, `convert*.ncl`, `gen_netcdf_file.ncl` | Python 2, bash, NCL | dead NCEP FTP host, old path layout | No | Archive (replaced by `wogm/gfs.py`) |
-| GTG turbulence: `gfs/gtg.f90`, `gtg.stub`, `gen_so.sh`, `gtg.so` (Mach-O), `gtg_utils.ncl`, `gtg_scale_utils.ncl`, `turbulence.ncl` | Fortran 90 via NCL WRAPIT | NCL, gfortran (absent) | No | Archive. Reference for the M7 numpy port |
-| PIREP + verification: `gfs/get_pirep.sh`, `decode_pirep.ncl`, `plot_pirep.ncl`, `turb_verification.ncl`, `turb_score.ncl`, `score_turb.sh`, `scatter_turb.sh` | bash, NCL | ADDS `httpparam` (403, retired) | No | Archive. Replaced by M5 (AWC Data API) and M7 (scoring port) |
-| Tile pre-generation: `gfs/plot_a_tile.ncl`, `tile_scalar.ncl`, `tile_vector.ncl`, `pregen4domain.ncl`, `run_pregen_in_pool.py`, `queue4pregen.py`, `delete_image.py`, `update_json_files.py` | NCL, Python 2 | NCL; TMS tile naming | No | Archive (replaced by on-demand XYZ + M8 pre-render) |
-| Tile-on-demand: `tod/` (NCL + `tod/shmNsem/*.c`), `sigwx.ngwx/tod/` | NCL, C SysV IPC, G-WAN | G-WAN, NCL | No | Archive (replaced by FastAPI) |
-| SIGWX pipeline: `sigwx.ngwx/` | bash, NCL, G-WAN, git-fat placeholders | `wdtinc.com`, `*.universalweather.*` (unreachable) | No | Archive. Public re-implementation in M5 (SIGMET/G-AIRMET) and M4a (GTG/IFI) |
-| SIGWX prototype: `sigwx/` (html, src, 2015 sample data) | HTML/JS, Maps `signed_in` | proprietary-format sample | No | Archive |
-| Front-ends `uvmap/`, `weather-map-tool/` (+ `.zip`) | jQuery 1.11, Knockout 3.2, Bootstrap 3 | `HeatmapLayer` (gone), `FusionTablesLayer` (gone), YQL (gone), internal hosts | No | Archive. Reuse UX ideas only |
-| Root prototype: `index.html`, `main.html`, `cntr.html`, `jsf/`, `src/`, `helpers.js`, `t.html`, `tbl.html`, `loging.html`, `genimg.ncl`, `cutNslice.sh`, `info`, `gwan.info` | HTML/JS, NCL | Maps `v=3.exp&signed_in=true`, local tile paths | No | Archive |
-| `legacy/app.py` | Flask stub (broken) | – | No | Already archived (M1) |
-| Scratch: `test/`, `tst/`, `tmp/` | JS/HTML | – | n/a | Archive |
-| Junk: 8 tracked `._*` files, `sigwx/sigwx.html.orig` | macOS metadata / backup | – | n/a | Delete (M2). `*-orig` files move with `sigwx.ngwx/` |
-| `googlemap.key` (local, untracked, git-ignored) | text | old key **deleted by the user** 2026-12-09 | n/a | User may delete the local file (non-blocking) |
-| `LICENSE` | – | – | **Missing** | Add MIT (M2) |
-| Local toolchain | uv 0.13.13, CPython 3.12 via uv, Git Bash + PowerShell, Docker 29, Chrome and Edge (headless screenshots) | no NCL, no gfortran | n/a | Keep uv + Python 3.12 |
+| `wogm/` (gfs, dafs, sources, grids, layers, render, awc, app; 1.9 k lines) | Python 3.12, uv, FastAPI 0.166 / Starlette 1.10, xarray/cfgrib/eccodes, pyproj 3.8, numpy, matplotlib, Pillow, httpx | AWS `noaa-gfs-bdp-pds`, NOMADS (GFS fallback, DAFS), AWC Data API | **Yes**: 160 tests, ruff clean, fresh clone OK (evaluator, rows 1–13) | Extend: M5c, M8a/b, M6, M4b, M7, M4, M8 |
+| `web/` (index.html, main.js, overlays.js, style.css, img/*.svg) | ES modules; Leaflet 1.9.4 + OSM default; Google `importLibrary` optional | OSM tiles (dev only), Google Maps JS (optional key) | **Yes (Leaflet)**, interactively verified (rows 14–21); Google mode UNVERIFIED | Fix UX (M5b), add examples (M6) |
+| `tests/` (8 files, conftest blocks network) | pytest, idx/AWC fixtures | none (offline) | Yes | Extend per milestone |
+| `.github/workflows/ci.yml` | uv + ruff + pytest, Ubuntu + Windows | GitHub Actions | **UNVERIFIED** (only `main` on origin) | Needs a push (user decision 1) |
+| `docs/`, `README.md`, `CHANGELOG.md` | Markdown | – | Current through M4a; **M5 undocumented** (row 30 FAIL) | Documenter, in the M5b round |
+| `legacy/` (GTG Fortran, PIREP NCL, SIGWX, tile-on-demand, old front-ends) | Python 2, NCL, Fortran, C, G-WAN, jQuery 1.x | dead hosts, NCL, gfortran | No | Keep archived; `gtg.f90` only matters if the GFS diagnostic is kept (decision 3) |
+| `googlemap.key` (local, git-ignored) | text | key deleted by the user 2026-12-09 | n/a | User may delete the local file |
+| Local toolchain | uv 0.13.13, Git Bash + PowerShell, Node 26, Chrome 158 (headless/CDP), Docker 29 | no NCL/gfortran | n/a | Keep |
 
 ## Dependency health
 
-Rows marked † were re-checked on 2026-12-10. The other rows are from 2026-12-09 (round 1 and the evaluator).
+† = re-checked by the planner on 2026-12-10 (UTC 2026-12-11 00:40–01:00). Other rows: round-2 evaluator, same day.
 
-| Dependency | Status | Replacement | Source URL |
+| Dependency | Status | Replacement / use | Source URL |
 |---|---|---|---|
-| † NOAA DAFS GTG v4 (`dafs.tHHz.gtg.3km.conus.fFFF.grib2`) | **Alive.** Flat daily dir `dafs.YYYYMMDD/` (no `HH/` subdir). Hourly cycles, f000–f018. About 157 MB per file, 205 records: `EDPARM`/`CATEDR`/`MWTURB`/CIT (`parmcat=19 parm=50`) × 51 levels (30 m, then 304 m … 15240 m MSL = every 1000 ft to FL500), plus `MXEDPRM` (column max). Only 2 days are listed on NOMADS (20261209, 20261210). HTTP Range works | Ingest by `.idx` byte range (about 1 MB per record) | https://nomads.ncep.noaa.gov/pub/data/nccf/com/dafs/prod/ , https://www.weather.gov/media/notification/pdf_2025/scn25-80_DAFS.pdf |
-| † NOAA DAFS IFI v2 (`dafs.tHHz.ifi.3km.conus|ak.fFFF.grib2`) | **Alive.** CONUS hourly, AK 3-hourly. **f001–f018 only (no f000)**. About 30 MB per file, 180 records: `ICPRB` (0-19-233, probability 0–1), `SIPD` (0-19-217, SLD potential, observed −0.1…1), icing severity (0-19-37 `ICESEV`, codes 0–4 per table 4.228: none/trace/light/moderate/severe) × 60 levels (152.4 m … 9144 m = every 500 ft FL005–FL300) | same | https://www.nco.ncep.noaa.gov/pmb/docs/grib2/grib2_doc/grib2_table4-2-0-19.shtml , https://www.nco.ncep.noaa.gov/pmb/docs/grib2/grib2_doc/grib2_table4-228.shtml |
-| † DAFS grid definition | **Verified** with eccodes on single byte-range records. CONUS: `lambert`, Nx=1799, Ny=1059, Dx=Dy=3000 m, LaD=Latin1=Latin2=38.5, LoV=262.5, first point 21.138123 N / 237.280472 E, `jScansPositively=1`, sphere R=6371229 m (shapeOfTheEarth=6). AK IFI: `polar_stereographic`, 1299×919, 3 km, LaD=60, orientation 225, first point 41.612949 N / 185.117126 E. `tablesVersion=2`, so eccodes 2.50.1/cfgrib names most fields `unknown` (only `sipd` is named). Fields must be selected by `parameterCategory`/`parameterNumber` or idx string | pyproj CRS from GRIB keys (verified: max index error 4e-12 cells) | (local check, see "Could not verify" for limits) |
-| † DAFS on AWS Open Data | **Not found** (guessed bucket `noaa-dafs-pds` returned 404; no listing searched). NOMADS is the only verified source | NOMADS, with small range requests and caching | – |
-| † pyproj (new dependency for M4a) | Alive. 3.8.0, `requires_python >=3.12`, `cp312-win_amd64` wheel present | – | https://pypi.org/project/pyproj/ |
-| † AWC Data API `pirep`, `airsigmet`, `isigmet`, `gairmet` (`format=json`) | Alive (HTTP 200 for all four, re-checked 2026-12-10 in M5). `pirep` **requires `bbox`** (or stations; HTTP 400 otherwise) and returns at most 400 reports (a 2 h CONUS window hits the cap). `isigmet` `coords` may be a list of rings (`geom: AREAS`); `gairmet` lat/lon are strings. 100 req/min, custom User-Agent, 204 = no data | – | https://aviationweather.gov/data/api/ |
-| † AWC GFA turbulence legend (EDR thresholds) | Alive. Medium-aircraft EDR×100: light 15, moderate 20, severe 44, extreme 79 | Use as the GTG colour bins | https://aviationweather.gov/gfa/help/?page=turb |
-| † Leaflet | Alive. `latest` 1.9.4 (2023-05-18); 2.0.0-beta.6 tagged `beta`. Stay on 1.9.4 | – | https://www.npmjs.com/package/leaflet |
-| † OSM standard tile server | Alive. Usage policy forbids heavy or production use | Hosted (MapTiler/Stadia) or self-hosted basemap before any public deployment (M8) | https://operations.osmfoundation.org/policies/tiles/ |
-| † ruff, httpx2 | Alive. ruff 0.17.6. httpx2 2.18.1 exists on PyPI (Starlette's TestClient deprecation asks for it) | add to the dev group (M2b) | https://pypi.org/project/ruff/ , https://pypi.org/project/httpx2/ |
-| NOMADS GFS dir + `filter_gfs_0p25.pl` | Alive | – | https://nomads.ncep.noaa.gov/pub/data/nccf/com/gfs/prod/ |
-| AWS `noaa-gfs-bdp-pds` | Alive (primary; used by M1) | – | https://registry.opendata.aws/noaa-gfs-bdp-pds/ |
-| GFS `pgrb2.0p50`/`1p00` | Alive, proposed for removal with GFSv17 (date not verified) | `0p25` only (already the case) | https://www.weather.gov/media/notification/pdf_2026/pns26-30_CommentsGFSv17_ProductRemoval.pdf |
-| NCEP FTP `www.ftp.ncep.noaa.gov` | Gone (no response) | NOMADS / AWS | https://nomads.ncep.noaa.gov |
-| ADDS `dataserver_current/httpparam` | Gone (308 → 403) | AWC Data API | https://aviationweather.gov/data/api/ |
-| Google Maps JS `v=3.exp`, `signed_in`, `sensor` | Deprecated/ignored | `importLibrary` bootstrap, `v=weekly` (done in M1) | https://developers.google.com/maps/documentation/javascript/load-maps-js-api |
-| Maps `HeatmapLayer` / `FusionTablesLayer` / `Marker` | Decommissioned May 2026 / gone 2019 / deprecated | server tiles / GeoJSON / `AdvancedMarkerElement` (not needed with Leaflet default) | https://developers.google.com/maps/deprecations |
-| Maps `ImageMapType` | Alive (used in Google mode) | – | https://developers.google.com/maps/documentation/javascript/examples/maptype-image-overlay |
-| Google Maps billing | Alive. Per-SKU free monthly caps since 2025-03-01 | Leaflet + OSM default (done) | https://developers.google.com/maps/billing-and-pricing/march-2025 |
-| NCL / WRAPIT | Maintenance mode since 2019 | numpy/xarray (done for t2m; M7 for GTG) | https://www.ncl.ucar.edu/Document/Pivot_to_Python/ |
-| G-WAN; C shm server | Dead / obsolete | FastAPI (done) | https://alternativeto.net/software/trustleap-g-wan-web-server/about |
-| jQuery 1.11, jQuery UI, Knockout 3.2, Bootstrap 3 | Gone / superseded / dormant / EOL 2019 | plain ES modules + CSS (done) | https://blog.jquery.com/ , https://github.com/knockout/knockout/releases , https://blog.getbootstrap.com/2019/07/24/lts-plan/ |
-| Yahoo YQL | Gone (2019) | direct server-side calls | https://en.wikipedia.org/wiki/Yahoo_Query_Language |
-| `*.universalweather.*`, `wdtinc.com`, `nathe.co.ke` | Unreachable | public NOAA/AWC sources; self-made SVG icons | (internal / third party) |
-| WAFS gridded hazards (global turbulence/icing) | Display alive. Grids need an approved WIFS account; no anonymous NOMADS/AWS source found | M7 GFS-derived diagnostics | https://aviationweather.gov/wifs/faq.html |
+| † **NOMADS GTG-N nowcast** `gtgn.YYYYMMDD/HH/gtgn.tHHMMz.3km.grib2` | **Alive.** Every 15 min (00/15/30/45), posted about 1–2 min after the nominal time, 28–29 MB. Dirs listed: `gtgn.20261210` (from `00/`) and `gtgn.20261211` → retention about 1 day (from the listing; no policy found). **No `.idx`** (404) and no grib filter (`gribfilter.php?ds=gtgn` → "Not a valid data set"). `Accept-Ranges: bytes`; single and multipart Range → 206; about 30 ms per range on a kept-alive connection. Contents of `t2300z` (walked by 51 × 300-byte ranges, 15.3 KB total): **51 messages, all discipline 0, cat 19, num 30 (EDPARM)**, PDT 4.0, `forecastTime 0`, `heightAboveSea` 30, 304, 609 … 15240 m (the same level list as DAFS GTG), 357–652 KB each. One full record (FL340, 584,948 B) decoded with eccodes: `lambert` 1799×1059, 3000 m, LaD/Latin1/Latin2 38.5, LoV 262.5, first point 21.138124 N / 237.28048 E, `jScansPositively 1`, shapeOfTheEarth 6, bitmap present, missing 9999, `tablesVersion 2` (eccodes name `unknown`), centre 7, process 83. Values 0.01–0.43; 10 % ≥ 0.15, 2 % ≥ 0.20; 3.3 % missing. No eastern-edge band (col −1: 0 % ≥ 0.15) | `wogm/gtgn.py` with a cached header-walk index (M4b); reuse the DAFS projected sampler unchanged | https://nomads.ncep.noaa.gov/pub/data/nccf/com/gtgn/prod/ , https://testbed.aviationweather.gov/gtgn/ |
+| † NOMADS access policy | 120 hits/min per IP, summed over nomads/ftp hosts (NCEP notice for 2021-04-20; whether it is still the exact number was not confirmed) | Process-wide NOMADS budget of 60 hits/min (M8a) | https://www.weather.gov/media/notification/pdf2/scn21-32nomad_changes.pdf |
+| NOMADS DAFS GTG v4 / IFI v2 | Alive (`dafs.20261209`, `dafs.20261210`; about 2 days). Unchanged from round 2: idx byte ranges, about 1 MB per record, IFI f001–f018 | In use (M4a) | https://nomads.ncep.noaa.gov/pub/data/nccf/com/dafs/prod/ |
+| † AWC Data API `pirep` | Alive. **`date=YYYYMMDD_HHMM` + `age=1` returns the hour ending at `date`** (`20261210_2300` → 268 reports, obsTime 22:00–23:00Z, below the 400 cap). `date=20261209_1200` → 200, `20261201_1200` → 200, `20261110_1200` → 204, so history reaches at least 9 days but not 30. API page: 100 req/min, CORS not permitted | Window splitting for the 400 cap (M5c); historic PIREPs for verification (M7) | https://aviationweather.gov/data/api/ |
+| † AWC bulk `aircraftreports.cache.csv.gz` | Alive, 57,653 B, updated each minute. Time span covered not checked | Alternative to window splitting (not chosen) | https://aviationweather.gov/data/cache/aircraftreports.cache.csv.gz |
+| AWC `airsigmet`, `isigmet`, `gairmet` | Alive (in use, M5) | – | https://aviationweather.gov/data/api/ |
+| NOAA ArcGIS `awc_aviation_weather` MapServer | Alive; WMS + CORS GeoJSON for PIREP/SIGMET/G-AIRMET; no GTG/IFI | Reason not to add more generic overlays | https://mapservices.weather.noaa.gov/vector/rest/services/aviation/awc_aviation_weather/MapServer |
+| † Jetcalm (`JuicyPasta/jetcalm-data`, MIT) | Alive (repo 200). Global 0.5° GFS/WAFS turbulence + automated PIREP verification | Benchmark method for M7; reason to drop the global GFS diagnostic | https://github.com/JuicyPasta/jetcalm-data |
+| † TileJSON 3.0.0 spec | Alive | `/tilejson/{layer}.json` (M6) | https://github.com/mapbox/tilejson-spec/tree/master/3.0.0 |
+| † FastAPI `CORSMiddleware`, `GZipMiddleware` (Starlette 1.10.0 locked) | Alive; built in, so no new dependency | M6 (CORS), M8b (GZip) | https://fastapi.tiangolo.com/tutorial/cors/ , https://fastapi.tiangolo.com/advanced/middleware/ |
+| † MapLibre GL JS | Alive, npm `latest` 6.22.0 | M6 example (pin version + SRI) | https://maplibre.org/maplibre-gl-js/docs/ |
+| † OpenLayers (`ol`) | Alive, npm `latest` 10.11.0 | M6 example (pin version + SRI) | https://openlayers.org/ |
+| Leaflet | 1.9.4 stable; 2.0 beta. Stay on 1.9.4 | – | https://www.npmjs.com/package/leaflet |
+| OSM standard tiles | Alive; policy forbids heavy use | Configurable basemap (M8) | https://operations.osmfoundation.org/policies/tiles/ |
+| AWS `noaa-gfs-bdp-pds`, NOMADS GFS | Alive (in use); AWS holds a multi-year archive, which is why runs must be windowed (M8a) | – | https://registry.opendata.aws/noaa-gfs-bdp-pds/ |
+| Google Maps JS (`importLibrary`, `ImageMapType`, `Data`) | Alive; `Data` has no dashed strokes | Optional mode (UNVERIFIED) | https://developers.google.com/maps/documentation/javascript/load-maps-js-api |
+| Legacy stack (NCL, G-WAN, C shm, jQuery 1.11, Knockout, Bootstrap 3, YQL, ADDS, NCEP FTP, universalweather/wdtinc hosts) | Gone, deprecated or unreachable (rounds 1–2) | Replaced (M1–M5) | see round-2 plan / `docs/LEGACY.md` |
 
 ## Target architecture
 
-**Unchanged in principle and proven by M1/M1a.** Python 3.12 + xarray/cfgrib/numpy renders XYZ PNG tiles on demand with a disk cache. FastAPI serves tiles and JSON. A plain ES-module front-end defaults to **Leaflet + OSM (no key)**, with Google Maps `ImageMapType` optional via `MAP_PROVIDER`. Round-2 refinements:
+Unchanged and proven through M5: Python 3.12 renders XYZ PNG tiles on demand from byte-range-fetched GRIB records. FastAPI serves tiles, JSON and GeoJSON. A plain ES-module front-end uses Leaflet + OSM by default and Google Maps optionally. Round-3 additions:
 
 ```
 wogm/
-  gfs.py        GFS 0.25° (AWS idx range, NOMADS fallback); 6-hourly runs
-  dafs.py       NEW (M4a): DAFS GTG/IFI via NOMADS idx range; hourly runs; select by idx var+level
-  sources.py    NEW (M3/M4a): per-source run-id rules (GFS 6-h, DAFS 1-h), latest-run discovery, fhr lists
-  grids.py      NEW (M4a): GridSampler protocol -> LatLonSampler (current render.sample) and ProjectedSampler (pyproj CRS from GRIB keys; tile lon/lat -> x/y -> fractional i/j -> bilinear; NaN outside)
-  layers.py     Layer gets: source, levels (FL list or None), fhrs, colour bins/legend, units
-  render.py     tile math + colorize + PNG (sampler-agnostic)
-  app.py        /api/layers, /api/runs/latest?source=, /api/layers/{name}/legend, /tiles/{layer}/{run}/{fhr}/{z}/{x}/{y}.png?level=FL340
-  awc.py        M5: AWC Data API client (pirep, airsigmet, isigmet, gairmet) -> GeoJSON, TTL cache
-  turbulence.py M7: numpy port of legacy GTG-style diagnostics
-web/            Leaflet default, Google optional; layer/level/fhr controls driven by /api/layers
-legacy/         everything archived with git mv (M2)
+  config.py   NEW (M8a): Settings read once from WOGM_* env vars (defaults below); no .env loader yet (M8)
+  limits.py   NEW (M8a/M8b): single-flight key locks, upstream budgets/semaphore, run window, per-client token buckets
+  cache.py    NEW (M8b): disk-cache accounting and pruning (tiles, GRIB records)
+  gtgn.py     NEW (M4b): GTG-N URLs, latest 15-min time, GRIB header-walk index (cached JSON), record fetch
+  verify.py   NEW (M7): PIREP <-> DAFS/GTG-N matching, contingency tables, CLI
+  app.py      + /tilejson/{layer}.json, opt-in CORS, GZip, 429/503 with Retry-After
+web/examples/ NEW (M6): maplibre.html, openlayers.html, leaflet.html (stand-alone, served from any origin)
 ```
 
-Rationale for the refinements:
-- **Level as a query parameter** (`?level=FL340`), not a path segment. Existing URLs stay valid, the parameter is optional for surface layers, and it shows up in the OpenAPI page. The cache path adds a level directory (`data/tiles/<layer>/<run>/<fhr>/<level|sfc>/<z>/<x>/<y>.png`).
-- **Projected sampler via pyproj** instead of a hand-written LCC formula. It covers both CONUS Lambert and AK polar stereographic from GRIB keys, has verified exactness, and ships Windows wheels. Tiles outside the domain return a 200 fully transparent PNG, which keeps every map library happy.
-- **Select DAFS records by idx strings, not cfgrib names**, because `tablesVersion=2` makes eccodes report `unknown`. Each record is fetched alone (one field per file), so `open_field` simply takes the single data variable.
-- **FL → height:** GTG levels are `int(ft × 0.3048)` m (FL340 → `10363 m above mean sea level`). IFI levels keep one decimal (FL005 → `152.4 m`, FL100 → `3048 m`). Match on |level_m − ft × 0.3048| < 1 m, not on exact strings.
+Rationale:
+- **Hardening before embedding.** CORS and TileJSON invite third-party use. The global lock (row 23) and the unbounded run/download surface (security findings 1–4) have to be fixed first, even for a LAN demo.
+- **No new runtime dependencies** for M6/M8a/M8b: Starlette middleware plus small in-process token buckets are enough for one process. A Redis-backed limiter only makes sense with multiple workers, which is out of scope.
+- **GTG-N without an idx:** walk section 0 (total length) and section 4 (category/number/level) of each message with 300-byte ranges. That is 51 requests (about 15 KB, 1.5–2 s on one connection) per 15-min file, done once and cached as `data/gtgn/<YYYYMMDDHHMM>/index.json`. A record is then one Range GET (about 0.6 MB), the same as for DAFS. Rejected: downloading whole files (29 MB × 96 per day ≈ 2.8 GB per day).
+- **Verification uses what exists.** DAFS records at PIREP locations, `pirep?date=` hourly windows, and the M5 FL matcher. It is benchmarked against Jetcalm's published method, not re-implemented as a global GFS product.
 
-Alternatives (options, not decisions): MapLibre GL instead of Leaflet (vector basemaps); TiTiler/COG if hosting grows; ingesting the whole GTG file per fhr for animation speed (157 MB/fhr, not worth it locally).
+Alternatives (options, not decisions): MapLibre as the default viewer instead of Leaflet; TiTiler/COG if hosting grows; a multi-worker deployment with a shared limiter.
 
 ## Decisions needed from the user
 
-1. **CLAUDE.md edits.** Agents may not change `CLAUDE.md`. Please apply these edits yourself, or explicitly tell the generator it may apply them in M2. (a) The repo table: root `app.py` is now `legacy/app.py`, and after M2 all legacy dirs live under `legacy/`; add the new `wogm/`, `web/`, `tests/`, `docs/` rows. (b) "keys go in an untracked `.env` / `config.local.js`" → "keys go only in the git-ignored `web/config.local.js` (no `.env` is used yet)". (c) The default map is Leaflet + OSM, with Google Maps optional. (d) Licence: MIT.
-2. **Branch strategy for round 2.** Default (used unless you say otherwise): create `reactivate/M2` from `reactivate/M1` and stack later milestones the same way. The alternative is to merge `reactivate/M1` into `main` first. Nothing is committed, merged or pushed without your request.
-3. **Optional: a Google Maps key for verifying Google mode in M3.** If you put a referrer-restricted key in the git-ignored `web/config.local.js`, the generator can check Google mode in a browser. Otherwise Google mode stays marked UNVERIFIED (default).
+1. **Push to GitHub to activate CI?** Pushing `reactivate/M5` (or merging the stack into `main`) makes the existing Ubuntu + Windows workflow run for the first time. Default: nothing is pushed, and CI stays UNVERIFIED.
+2. **Public-hosting intent and target.** Default: local-only (127.0.0.1), as answered on 2026-12-09. If you plan a public or LAN deployment, say where (a VPS behind a reverse proxy, a home server, or a container platform). That decides whether M8b trusts `X-Forwarded-For`, how strict the defaults in decision 5 should be, and whether M8 needs a non-OSM basemap before launch.
+3. **Global GFS GTG-style diagnostic (old M7 core): drop or keep optional?** Recommended: **drop it**. Jetcalm (MIT) already publishes a global GFS/WAFS turbulence product with automated PIREP verification. Our edge is the 3 km NOAA products. If you keep it, it becomes an optional milestone M7x after M4 (it needs M4's isobaric ingest) and is labelled as a comparison product. Default: dropped (not scheduled; `legacy/gfs/gtg.f90` stays archived).
+4. **CORS default.** Recommended: **off by default**, enabled with `WOGM_CORS_ORIGINS` (a comma list, or `*`). Alternative: `*` for `GET /tiles` and `/tilejson` by default, which is easier for embedders but invites hot-linking to your server. Default: off (opt-in).
+5. **M8a/M8b limits.** The proposed defaults are below, and each one is an env var. Accept them or change any number: latest **4 GFS runs** (24 h), **6 DAFS runs** (6 h) and **8 GTG-N times** (2 h) accepted as explicit `run`; **NOMADS budget 60 hits/min**, AWS 120/min, **4 concurrent upstream downloads**; disk caps of **2 GiB tiles** and **3 GiB GRIB**; per client **600 tile requests/min (burst 120)**, **30 cold (download-triggering) tiles/min** and **30 AWC-proxy requests/min**; GZip for responses of 1 KB or more. Default: as listed.
+6. **Order and splits.** The planner split the evaluator's M5b into M5b (front-end) + M5c (server-side), split M8a into M8a + M8b, and moved M4b before M7 (reasons under Milestones). Default: as planned.
 
-Non-blocking user actions: delete the local, git-ignored `googlemap.key` (the key is already deleted on Google's side).
+Non-blocking: delete the local `googlemap.key`; optionally put a referrer-restricted Maps key in `web/config.local.js` so Google mode can be verified (otherwise it stays UNVERIFIED).
 
 ### Answers already given (kept in force)
-- 2026-12-09: the old key was deleted by the user (no rotation pending, no history rewrite). All code is the user's own and may be ported; it stays in the public repo. Default map is the free Leaflet + OSM; Google Maps optional via `MAP_PROVIDER`. Local-only hosting. Global coverage for GFS layers, f000–f048 every 3 h, max zoom 7. Legacy code goes in `legacy/` inside this repo.
-- 2026-12-10: **MIT licence** (copyright holder "Huang Wei"). **M4a (DAFS GTG v4 + IFI) comes before M4 (FL winds/temperature).**
-- 2026-12-10 (round-2 answers): round-2 plan **approved**. (1) CLAUDE.md edits applied by the orchestrator at the user's request. (2) Branch strategy: stacked; `reactivate/M2` from `reactivate/M1`, and so on. (3) No Google Maps key; Google mode stays UNVERIFIED. Start M2.
-
-### Planner decisions this round (no user input needed)
-- **M5 and M6 are merged** into one milestone (M5: AWC PIREP + SIGMET/G-AIRMET). They share one API client, cache, GeoJSON normalisation and toggle UI. The number M6 is retired.
-- **M7 is re-scoped** to "global GTG-style diagnostics from GFS, benchmarked against DAFS GTG v4 and scored against PIREPs". This replaces the unverifiable Fortran-equivalence criterion. It runs after M4, because it reuses M4's isobaric-level ingest.
-- **Order (numbers are historical, not sequence):** M2 → M2b → M3 → M4a → M5 → M4 → M7 → M8.
-- **Scope of M4a:** CONUS GTG (EDPARM, the combined per-level max EDR) and CONUS IFI (probability and severity). Alaska IFI, the CAT/MWT/CIT components and SLD are stretch tasks. DAFS is regional by nature, and that does not conflict with "global" for the GFS layers.
-- **The M3 slider is layer-driven** (fhrs come from `/api/layers`), so GFS 3-hourly and DAFS hourly layers share one UI.
-- Every layer and the page footer carry a "Not for operational use" notice (in M3).
-- The LICENSE year line defaults to `Copyright (c) 2015-2026 Huang Wei` (the code dates from 2015). You can change it at review time.
+- 2026-12-09: old key deleted, no history rewrite; all code is the user's own; Leaflet + OSM default, Google optional; local-only hosting; GFS global, f000–f048 3-hourly, max zoom 7; legacy code in `legacy/`.
+- 2026-12-10: MIT licence (Huang Wei); M4a before M4; round-2 plan approved; CLAUDE.md edits applied by the orchestrator; stacked branches `reactivate/M<n>`; no Maps key.
+- 2026-12-10 (round-3 answers): (1) **Push to GitHub** to activate CI (user request; orchestrator pushes the branch stack). (2) **Public hosting: yes** (supersedes "local-only"); target platform not yet specified, so M8a/M8b must be safe behind a reverse proxy and on a bare host, with `X-Forwarded-For` trusted only when configured, and M8 needs a non-OSM basemap option before launch. (3) **Keep the global GFS GTG-style diagnostic as an optional extra** (M7x after M4, labelled as a comparison product). (4) **CORS off by default**, opt-in via `WOGM_CORS_ORIGINS`. (5) M8a/M8b limits: planner defaults. (6) Order and splits: as planned.
 
 ## Milestones
 
-Conventions: Python 3.12 via `uv`; all downloads go under the git-ignored `data/` (scratch checks under the OS temp dir); secrets only in git-ignored files; no commits, merges or pushes unless the user asks; the WORKLOG records every acceptance result as PASS / FAIL / UNVERIFIED.
-**Windows shell notes for all acceptance criteria:** run them in **Git Bash** as written, or in **PowerShell** with these substitutions: `curl` → `curl.exe` (PowerShell 5 aliases `curl`), `cmd &` → run the server in a second terminal (or `Start-Process uv -ArgumentList 'run','uvicorn','wogm.app:app','--port','8000'`). Compare file bytes with `git hash-object <file>`, which works in both shells, instead of `sha256sum`. The server is `uv run uvicorn wogm.app:app --port 8000`. If port 8000 is busy, use 8001 and say so in the WORKLOG.
+Conventions: Python 3.12 via `uv`; downloads only under the git-ignored `data/` (scratch checks in the OS temp dir); no commits, merges or pushes unless the user asks; each milestone on its own stacked branch `reactivate/M<n>`; the WORKLOG records every acceptance result as PASS / FAIL / UNVERIFIED; tests stay offline (network monkeypatched; `tests/conftest.py` already blocks AWC).
+**Windows shell notes:** the criteria are written for **Git Bash**. In **PowerShell**, use `curl.exe` and `-o NUL`, and start the server in a second terminal or with `Start-Process uv -ArgumentList 'run','uvicorn','wogm.app:app','--port','8000'`. Compare files with `git hash-object`. The server is `uv run uvicorn wogm.app:app --port 8000` (use 8001 if 8000 is busy, and say so). Browser checks use headless Chrome (`--headless=new`, fresh `--user-data-dir` in the scratchpad) or a CDP script kept **outside the repo**. Stop only processes you started, by PID.
+**Every milestone** also requires: `uv run ruff check .`, `uv run ruff format --check .` and `uv run pytest -q` pass, and the test count does not drop.
 
-### M1 — GFS 2 m temperature tiles on a web map, served locally — **DONE** (`ce4c8e1`)
-- Goal: open `http://127.0.0.1:8000/` and see a GFS 0.25° f000 2 m temperature overlay from the latest run.
-- Result: all CLI/HTTP/test criteria PASS (WORKLOG M1; evaluator build check steps 1–13). Visual check PASS in Leaflet mode (M1a). Google-mode visual check is UNVERIFIED (no key) and moves to M3.
+### Done
+| Milestone | Status | Commit |
+|---|---|---|
+| M1 — GFS 2 m temperature tiles on a web map, served locally | DONE (Google visual UNVERIFIED) | `ce4c8e1` (docs + eval `e07fcfc`) |
+| M1a — Free map mode (Leaflet + OSM) | DONE | `ce4c8e1` |
+| M2 — Archive legacy, hygiene, MIT licence, provider-neutral wording | DONE | `2aa685e` |
+| M2b — ruff, CI workflow, httpx2, 404 for missing GFS runs | DONE (CI run UNVERIFIED until push) | `f3d8934` |
+| M3 — Forecast-hour slider, legend, per-layer metadata, level-aware tiles | DONE (Google UNVERIFIED) | `43d3af9` |
+| M4a — NOAA DAFS GTG v4 turbulence and IFI icing tiles (CONUS) | DONE (stretch items not done) | `0cbf84e` (docs `0edd59c`) |
+| M5 — AWC PIREPs and SIGMET / G-AIRMET overlays | DONE (Google UNVERIFIED; docs pending → M5b) | `df83194` (eval `a0a1949`) |
 
-### M1a — Free map mode (Leaflet + OpenStreetMap) — **DONE** (`ce4c8e1`)
-- Goal: a keyless default basemap.
-- Result: Leaflet 1.9.4 (SRI-pinned) + OSM is the default when no key is set. A headless Chrome screenshot showed the overlay aligned with coastlines (WORKLOG M1a; evaluator step 14).
+Details live in `harness/WORKLOG.md`. Retired numbers: M6-old (merged into M5). The old M7 global GFS diagnostic is replaced by the new M7 below (decision 3).
 
-### M2 — Archive legacy code, repo hygiene, MIT licence, provider-neutral wording — **DONE** (reactivate/M2)
-- Goal: the repo root contains only the new system plus `legacy/`, carries an MIT `LICENSE`, and no file describes the project as Google-only.
+**Order rationale.** UI fixes and the M5 docs gap come first, because they are cheap and visible and they cut the slider's download storm. Hardening comes before M6, because embedding invites traffic. M8a/M8b are split because concurrency/download bounds and cache/client limits are each testable on their own. **M4b moves before M7** for three reasons: the spike above made it small and concrete; GTG-N (forecastTime 0, every 15 min) is the most natural product to match against live PIREPs, so M7 can score it alongside DAFS; and M8a's run window and M6's TileJSON then cover it automatically.
+
+### M5b — Overlay and slider UX fixes (front-end) — DONE (generator, 2026-12-10; documenter task pending)
+- Goal: PIREP symbols use the same colour per category as the GTG/IFI legends, the panel can be collapsed, layer switches keep the valid time, and dragging the slider no longer downloads every intermediate hour.
 - Tasks:
-  - [x] Branch per Decision 2 (default `git switch -c reactivate/M2` from `reactivate/M1`).
-  - [x] `git mv` into `legacy/`: `gfs/`, `tod/`, `sigwx/`, `sigwx.ngwx/`, `uvmap/`, `weather-map-tool/`, `weather-map-tool.zip`, `jsf/`, `src/`, `test/`, `tst/`, `tmp/`, `index.html`, `main.html`, `cntr.html`, `helpers.js`, `t.html`, `tbl.html`, `loging.html`, `genimg.ncl`, `cutNslice.sh`, `info`, `gwan.info`.
-  - [x] `git rm` the junk: `._index.html`, `._main.html`, `sigwx/._sigwx.html`, `sigwx/._weatherongooglemap-edf0ada8eb8a.json`, `sigwx.ngwx/sigwx/._slice_sigwx.sh`, `weather-map-tool/._WeatherMapTool.html`, `weather-map-tool/test/._index.html`, `weather-map-tool/test/._sigwx.html`, `sigwx/sigwx.html.orig` (remove them before or after the move, but only once). The `*-orig` files in `sigwx.ngwx/test-bin/` move with their dir.
-  - [x] `.gitignore`: change `sigwx/weatherongooglemap-edf0ada8eb8a.json` to `**/weatherongooglemap-*.json`; add `._*` and `.DS_Store`.
-  - [x] Create `legacy/README.md`: map each legacy dir to its replacement (`wogm/gfs.py`, `wogm/app.py`, M4a/M5/M7, or "none"). Note the git-fat placeholders (`utilities.so`, `toolsUI-4.6.jar`), the macOS-only `gtg.so`, and that nothing invokes git-fat (`legacy/sigwx.ngwx/.gitfat` is kept inert).
-  - [x] Create `LICENSE`: standard MIT text, `Copyright (c) 2015-2026 Huang Wei`. Add `license = "MIT"` and `license-files = ["LICENSE"]` to `pyproject.toml` (keep the version pins unchanged).
-  - [x] Provider-neutral wording. `pyproject.toml` `description` → `"Self-hosted aviation-weather map tiles from public NOAA data (FastAPI; Leaflet/OSM by default, Google Maps optional)"`. `wogm/app.py` FastAPI `description` → the same idea. `web/index.html` `<title>` → `wogm: weather tiles`. Rewrite the `web/main.js` line 1 comment and the `wogm/__init__.py` docstring to match.
-  - [x] `wogm/app.py` `/config.js` stub: add `MAP_PROVIDER: ""` to the stub object. `web/config.example.js` already has it.
-  - [x] README image: with the server running, create `docs/img/screenshot.png` with headless Chrome, e.g. `"/c/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu --user-data-dir="$TEMP/wogm-chrome" --window-size=1400,900 --virtual-time-budget=20000 --screenshot="$PWD/docs/img/screenshot.png" http://127.0.0.1:8000/`. Check the image visually; it must show the OSM attribution. Remove the "Placeholder" comment from `README.md`. If the screenshot cannot be produced, remove the image embed instead and record that.
-  - [x] Fix paths broken by the moves in `README.md` and `docs/LEGACY.md` (links to root legacy files → `legacy/...`). The documenter phase does the full doc refresh.
-  - [x] `harness/WORKLOG.md`: append an "M2" entry. In it, note that the M1 "USER: rotate the key" item is resolved (key deleted 2026-12-09) and that M1/M1a are committed in `ce4c8e1`. Do not rewrite the old entries.
-  - [x] Only if the user authorised it (Decision 1): apply the listed `CLAUDE.md` edits (applied by the orchestrator at the user's request, 2026-12-10).
+  - [x] `web/img/pirep-turb-{light,moderate,severe}.svg` (+ new `pirep-turb-extreme.svg`): strokes take the `gtg_edr` bin colours from `wogm/layers.py` (`#7cc8f0`, `#f2d024`, `#f07818`, `#c01c6c`), with a thin dark outline for contrast. `web/img/pirep-ice-{light,moderate,severe}.svg` (+ `pirep-ice-trace.svg`): the `ifi_sev` colours (`#c7e3f7`, `#7fb3e8`, `#2f6fd6`, `#6a1fb0`). Shrink the icons from 22 to 16 px, with a hollow centre so the field shows through. Map PIREP "EXTM" to extreme and "TRC" icing to trace in `web/overlays.js`.
+  - [x] `web/overlays.js`, `web/index.html`: the panel's symbol key uses the new icons, and the legend text says "same colour = same category as the tile legend".
+  - [x] `web/index.html`, `web/style.css`, `web/main.js`: a collapse/expand button for the panel (state kept in `localStorage` and the `panel=0|1` URL parameter). Collapsed by default when `innerWidth < 600`. Move the disclaimer so it does not overlap the attribution on narrow screens.
+  - [x] `web/main.js`: on a layer switch, pick the fhr of the new layer whose valid time (run + fhr) is nearest to the current valid time, and show "Run … · Valid …" for both. On a layer switch, also reset the opacity to the new layer's `alpha` (unless the user set `opacity=` in the URL), and pick the new layer's `default_level` when the current level is not offered or when coming from a layer without levels.
+  - [x] `web/main.js`: on slider `input`, update only the label. Update the tile URL on `change`, or after 250 ms without input.
+  - [x] `web/overlays.js`: drop `flfilter=1` from the URL when the FL filter is disabled.
+  - [x] Create `tests/test_web_assets.py` (offline): parse each PIREP SVG's stroke colour and assert it equals the matching `gtg_edr`/`ifi_sev` bin colour from `wogm.layers`. Assert that every icon referenced in `web/overlays.js` exists.
+  - [ ] Documenter (phase 3 of this round): README/CHANGELOG/`docs/` for M5 and M5b. That means `/api/pireps` (`bbox`, `age`, `fl`) and `/api/advisories` (`type`), the URL parameters `overlays=`, `flfilter=`, `panel=` and `opacity=`, `.gitattributes`, the current test count, and removing "Planned" for M5 and the row "slider/keys not exercised".
 - Acceptance criteria:
-  - Root contents (Git Bash): `git ls-files --cached --others --exclude-standard | cut -d/ -f1 | sort -u` prints exactly: `.claude .gitignore .python-version CHANGELOG.md CLAUDE.md LICENSE README.md docs harness legacy pyproject.toml tests uv.lock web wogm` (one per line). PowerShell equivalent: `git ls-files --cached --others --exclude-standard | % { ($_ -split '/')[0] } | Sort-Object -Unique`. This includes untracked non-ignored files, so no staging is needed, and it ignores `data/` and `googlemap.key`. After M2b the list also includes `.github`.
-  - `git status --porcelain` shows the moves as renames. In particular, `git status --porcelain -- gfs/gtg.f90 legacy/gfs/gtg.f90` prints `R  gfs/gtg.f90 -> legacy/gfs/gtg.f90`. The deletions show as `D`, and the other legacy paths have no content changes: `git diff --cached -M --name-status | cut -c1-4 | sort | uniq -c` shows only `R100` lines plus the 9 junk `D` lines (do not add a `-- legacy` pathspec: it hides the source paths from rename detection). (`git log --follow -- legacy/gfs/gtg.f90` showing `3d93b3b` only works after the user commits; record it as "deferred to commit".)
-  - `git ls-files | grep -E '(^|/)\._|\.orig$'` prints nothing.
-  - `git grep -n -i "google maps front-end\|for google maps\|weather on google maps" -- pyproject.toml wogm web` prints nothing (exit 1).
-  - `LICENSE` exists, and its first line is `MIT License`. `uv run python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['license'])"` prints `MIT`.
-  - `uv run python -c "from PIL import Image; print(Image.open('docs/img/screenshot.png').size)"` prints `(1400, 900)`, and `git grep -n "Placeholder" -- README.md` prints nothing. If the embed was removed instead, `git grep -n "docs/img/screenshot.png" -- README.md` prints nothing.
-  - `curl -s http://127.0.0.1:8000/config.js` (no `config.local.js` present) contains `MAP_PROVIDER`.
-  - `uv sync` exits 0, and `uv run pytest -q` passes (33 or more tests).
-- Out of scope: editing legacy code; history rewrite; docs refresh beyond broken links (documenter phase).
+  - `uv run pytest -q tests/test_web_assets.py` passes.
+  - CDP drag f001 → f013 on `/?layer=gtg_edr&level=FL340&fhr=1` with an empty `data/dafs/`: afterwards `ls data/dafs/*/ | grep -c FL340` is ≤ 2 (f001 + f013). Without CDP, mark UNVERIFIED.
+  - CDP: on gtg_edr f001 (DAFS run R), switch to t2m. The valid label shows the GFS fhr nearest to R+1 h (not f000), and the opacity equals t2m's `alpha` (60 %). Switching back to gtg_edr from t2m selects FL340.
+  - Headless screenshot at 390×844 of `/?layer=gtg_edr&level=FL340&fhr=1&overlays=pireps&panel=0`, saved to `data/m5b_phone.png`. The panel is collapsed to a button, and the attribution is readable.
+  - `git grep -n "Planned" -- README.md | grep -i "M5"` prints nothing (after the documenter phase).
+- Out of scope: server changes (M5c), new overlays, a per-hazard G-AIRMET filter.
 
-### M2b — Tooling and small API fixes — **DONE** (reactivate/M2b; CI run UNVERIFIED until push)
-- Goal: lint and CI exist, the test warning is gone, and a missing GFS run returns 404.
+### M5c — PIREP window splitting and GTG edge mask (server)
+- Goal: a 2 h CONUS PIREP request is no longer cut at the newest 400 reports, and the DAFS GTG eastern-boundary band no longer shows.
 - Tasks:
-  - [x] `pyproject.toml`: add `ruff==0.17.6` and `httpx2==2.18.1` to the dev group (check that Starlette's TestClient picks up `httpx2`; if it does not, keep `httpx` and note why). Add `[tool.ruff]` (line-length 110, target py312, rules `E,F,I,UP,B`). Run `uv lock`.
-  - [x] Fix the ruff findings in `wogm/` and `tests/` (formatting-only changes are OK; no behaviour changes).
-  - [x] Create `.github/workflows/ci.yml`: on push and pull request, `astral-sh/setup-uv`, `uv sync --locked`, `uv run ruff check .`, `uv run pytest -q`, on `ubuntu-latest` and `windows-latest`.
-  - [x] `wogm/gfs.py` / `wogm/app.py`: when both AWS and NOMADS answer 404 for an explicit run, raise a `RunNotFound` and map it to **404** (keep 502 for other upstream errors). Add a test in `tests/test_app.py` with a monkeypatched fetch.
+  - [ ] `wogm/awc.py`: `pireps(bbox, age)` fetches `age × 2` half-hour windows with `date=YYYYMMDD_HHMM` (window end, rounded down to :00/:30) and `age` matching the window (verified: `age=1&date=…` returns exactly the hour ending at `date`). If AWC rejects fractional `age`, use 1 h windows. Merge the windows and de-duplicate them by `(obsTime, lat, lon, rawOb)`. Closed windows (end older than 10 min) are cached for 1 h, the open one for 5 min. Keep the 20 upstream/min guard. `metadata.window` = `[start, end]`. Set `truncated` per window, true if any window hit 400.
+  - [ ] `wogm/layers.py`, `wogm/render.py` (or `wogm/grids.py`): add `Layer.edge_mask_cells` (default 0). For `gtg_edr`, set it to 10 on the **east edge only**, applied in grid index space before sampling (NaN → transparent). Document it in a comment citing the round-2 evaluation (45 % ≥ light in col −1 vs 1–4 % inside, at f001 FL340). GTG-N (M4b) showed no such band, so its default stays 0.
+  - [ ] `tests/test_awc.py`: window URLs for `age=2`, merge + de-duplicate across windows, closed-window TTL, `metadata.window`, partial truncation. Use recorded fixtures only.
+  - [ ] `tests/test_render.py` or `tests/test_grids.py`: a synthetic LCC field of ones with `edge_mask_cells=10` gives NaN in the last 10 columns and values elsewhere.
 - Acceptance criteria:
-  - `uv run ruff check .` exits 0.
-  - `uv run pytest -q` passes, with no `StarletteDeprecationWarning` in the summary (or the WORKLOG explains why it stays).
-  - With the server running, `curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/tiles/t2m/2030010100/0/0/0/0.png` prints `404` (PowerShell: `curl.exe ... -o NUL`).
-  - `.github/workflows/ci.yml` exists. The CI run itself is **UNVERIFIED** until the user pushes.
-- Out of scope: pre-commit hooks, type checking.
+  - `curl -s "http://127.0.0.1:8000/api/pireps?bbox=20,-130,55,-60&age=2"` returns `metadata.window` spanning 2 h, and `metadata.count` > 400 on a busy US afternoon. In quiet hours, record the count and mark the "> 400" part UNVERIFIED.
+  - The server log shows ≤ 4 `AWC upstream GET …pirep` lines for two identical requests within 5 min.
+  - `uv run python -c` script (in the WORKLOG): render a z4 tile containing the east edge (for example `z4 x5 y5`) at `gtg_edr` FL340 f001. The alpha of the easternmost 10 grid columns (projected back) is 0.
+- Out of scope: the bulk CSV cache; PIREP age selector in the UI.
 
-### M3 — Forecast-hour slider, legend, per-layer metadata, Google-mode parity — **DONE** (reactivate/M3; Google mode UNVERIFIED, no key)
-- Goal: a slider steps through f000–f048 (every 3 h) of the latest GFS run, with the UTC valid time, a colour legend and a "Not for operational use" note. The controls are driven by `/api/layers`, so M4a's hourly DAFS layers plug in unchanged.
+### M8a — Single-flight downloads and bounded upstream traffic
+- Goal: one slow download no longer blocks other tiles, and no request can make the server download data outside a small window of recent runs or outside the product's domain.
 - Tasks:
-  - [x] `wogm/gfs.py`: `fetch --fhrs 0-48:3`, and write a manifest `data/gfs/<run>/manifest.json` (`{run, fhrs, fields}`).
-  - [x] Create `wogm/sources.py`: a `Source` with `name`, `validate_run(run_id)` (GFS: hour % 6 == 0; DAFS later: any hour), `latest_run()`, and `fhrs`. Move the GFS run validation out of `gfs.parse_run_id`'s hard error, or keep it and call it via the source.
-  - [x] `wogm/layers.py`: add `source`, `fhrs`, `levels` (None for surface), and legend data (`bins` or a continuous range) to `Layer.to_dict()`.
-  - [x] `wogm/app.py`: `FHRS` comes from the layer (t2m: 0–48 step 3). Make `/api/runs/latest?source=gfs` read the manifest (falling back to discovery). Add `/api/layers/{name}/legend` (JSON colour stops; PNG optional). Accept an optional `?level=` (validated against `layer.levels`; 400 if given for a surface layer, 404 for an unknown level), and add a level segment to the cache path.
-  - [x] `web/main.js`, `web/index.html`, `web/style.css`: add an `<input type=range>` over the layer's fhrs, a valid-time label (`run + fhr`, UTC), an opacity control, a legend from the legend endpoint, keyboard arrows, a footer note "Not for operational use. Data: NOAA." Support the URL parameters `?layer=&fhr=&level=` (needed for headless screenshots).
-  - [x] Google mode: add a NOAA attribution control (a custom control div), and handle z > 7 consistently with Leaflet. Either request the parent z7 tile and scale it in `getTileUrl` (not possible for `ImageMapType`), or keep the overlay at `maxZoom` 7 and state in the README that the Google overlay hides above z7. Pick the second unless the first proves simple; document either way.
-  - [x] Tests: manifest round-trip (`tests/test_gfs.py`); the legend endpoint, `fhr` outside the list → 404, and `level` on a surface layer → 400 (`tests/test_app.py`).
+  - [ ] Create `wogm/config.py`: a frozen `Settings` read from env vars at import, overridable in tests: `WOGM_KEEP_RUNS_GFS=4`, `WOGM_KEEP_RUNS_DAFS=6`, `WOGM_KEEP_RUNS_GTGN=8`, `WOGM_NOMADS_PER_MIN=60`, `WOGM_AWS_PER_MIN=120`, `WOGM_MAX_CONCURRENT_DOWNLOADS=4`.
+  - [ ] Create `wogm/limits.py`: (a) `KeyedLocks` single-flight: one lock per field key, created and removed under a short global mutex; the in-memory LRU is only touched under that mutex, never during I/O. (b) `UpstreamBudget(host, per_min)`, a sliding window; when exhausted, raise `UpstreamBusy(retry_after)`. (c) A global `threading.BoundedSemaphore(MAX_CONCURRENT_DOWNLOADS)`.
+  - [ ] `wogm/app.py` `get_field`: use `KeyedLocks`, the budget (NOMADS for DAFS/GTG-N and the GFS fallback, AWS for GFS) and the semaphore. Map `UpstreamBusy` → **503** with a `Retry-After` header. Keep `FIELD_CACHE_BYTES`.
+  - [ ] `wogm/sources.py`: `Source.allowed_runs(latest)` returns the newest N cycle ids by cycle step (6 h GFS, 1 h DAFS). `app.tile` returns **404** "run outside the served window" for explicit runs not in that set, **before** any download. `latest` is always allowed.
+  - [ ] `wogm/grids.py`: `tile_intersects_grid(attrs_or_grid_id, z, x, y)`, computed from the known grid constants (DAFS CONUS, AK; no field needed). Project the tile's border points (for example 16 per edge) to the grid and test the overlap with `[0, Nx−1] × [0, Ny−1]`. `app.tile` returns the cached transparent PNG for non-intersecting tiles **without calling `get_field`**.
+  - [ ] Lower the per-operation upstream timeouts to 20 s (GFS) and 30 s (DAFS) in `wogm/gfs.py` / `wogm/dafs.py` (currently 30 / 60 s), unless the WORKLOG shows the old values are needed.
+  - [ ] Tests: `tests/test_limits.py` (two threads on different keys run concurrently: a slow monkeypatched `load_field` for key A does not delay key B, asserted with a < 0.1 s bound and an event; the same key collapses to one load; the budget raises after N calls in a fake clock; the semaphore caps concurrency). `tests/test_app.py`: an explicit GFS run older than 4 cycles → 404 and `load_field` not called; the DAFS tile `2/4/8/8` → 200 transparent, `load_field` not called; `UpstreamBusy` → 503 + `Retry-After`. `tests/test_grids.py`: intersect true for `4/3/5`, false for `2/4/8/8` and `4/8/8`.
 - Acceptance criteria:
-  - After `uv run python -m wogm.gfs fetch --latest --fhrs 0-48:3 --var TMP --level "2 m above ground"`, `curl -s http://127.0.0.1:8000/api/runs/latest?source=gfs` lists 17 fhrs.
-  - `curl -s -o data/f00.png http://127.0.0.1:8000/tiles/t2m/latest/0/2/1/1.png` and `.../latest/24/2/1/1.png -o data/f24.png` both give 200, and `git hash-object data/f00.png data/f24.png` prints two different hashes.
-  - `curl -s http://127.0.0.1:8000/api/layers/t2m/legend` returns JSON with at least 2 colour stops.
-  - `uv run pytest -q` and `uv run ruff check .` pass.
-  - Visual: headless Chrome screenshots of `http://127.0.0.1:8000/?layer=t2m&fhr=0` and `...&fhr=24` saved to `data/m3_f00.png` and `data/m3_f24.png`. They must differ, show the legend, the valid-time label and the footer note. Otherwise mark UNVERIFIED.
-  - Google mode: browser check if the user supplied a key (Decision 3); otherwise **UNVERIFIED** (code review only).
-- Out of scope: run picker, animation playback (optional stretch), multiple GFS fields.
+  - With the server running: start a cold `gtg_edr` FL300 tile request in the background, and 0.15 s later request a new tile of an already-loaded field. The second request takes < 0.1 s (`curl -w "%{time_total}"`; 3 repetitions in the WORKLOG).
+  - `rm -rf data/dafs; curl -s -o /dev/null -w "%{http_code}\n" "http://127.0.0.1:8000/tiles/gtg_edr/latest/2/4/8/8.png?level=FL300"` prints `200`, and `ls data/dafs 2>/dev/null | wc -l` prints `0` (or the dir only holds the latest-run discovery, with no `.grib2`: `find data/dafs -name '*.grib2' | wc -l` → `0`).
+  - `curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/tiles/t2m/2024060100/0/0/0/0.png` prints `404`, and `ls data/gfs | grep -c 2024060100` prints `0`.
+- Out of scope: per-client limits, disk caps, gzip (M8b); multi-process coordination.
 
-### M4a — NOAA DAFS GTG v4 turbulence and IFI icing tiles (CONUS) — **DONE** (reactivate/M4a; stretch items not done)
-- Goal: select "Turbulence (GTG, EDR)" or "Icing probability / severity (IFI)", a flight level and an hourly forecast, and see the 3 km NOAA DAFS grid as XYZ tiles over CONUS. Tiles outside the domain are transparent.
-- Verified facts this milestone relies on (2026-12-10, see Dependency health): URL `https://nomads.ncep.noaa.gov/pub/data/nccf/com/dafs/prod/dafs.YYYYMMDD/dafs.tHHz.{gtg.3km.conus|ifi.3km.conus|ifi.3km.ak}.fFFF.grib2[.idx]` (no `HH/` subdir). Hourly cycles. GTG f000–f018, IFI f001–f018. Retention is about 2 days. idx var strings: `EDPARM`, `CATEDR`, `MWTURB`, `var discipline=0 master_table=2 parmcat=19 parm=50` (CIT), `MXEDPRM` (`entire atmosphere`), `ICPRB`, `SIPD`, `var discipline=0 master_table=2 parmcat=19 parm=37` (icing severity). Level strings: `"<m> m above mean sea level"`. CONUS grid: Lambert conformal, as listed above.
+### M8b — Disk-cache cap, per-client rate limits, gzip, basic headers
+- Goal: the disk cache stays under a configured size, a single client cannot exhaust the shared budgets, and JSON is compressed.
 - Tasks:
-  - [x] `pyproject.toml`: add `pyproj==3.8.0`, then run `uv lock`.
-  - [x] Create `wogm/dafs.py`. Provide `idx_url(run, product, fhr)`, `grib_url(...)`, `latest_run(product, fhr)` (HEAD the idx, stepping back 1 h up to 6 h), `fl_to_level_m(fl)` and `find_level(entries, var, fl)` (match within 1 m of `fl*100*0.3048`), and `fetch_field(run, product, fhr, var, fl) -> Path` (reuse `gfs.parse_idx`, a Range GET of one record, atomic write to `data/dafs/<run>/<product>_<var-slug>_FL<nnn>_f<FFF>.grib2`). Add a CLI `python -m wogm.dafs fetch --latest --product gtg --fhr 1 --var EDPARM --fl 340`. Use a generic User-Agent and a 1 MB-ish request per tile field. Never download whole files.
-  - [x] `wogm/dafs.py` `open_field(path)`: open with cfgrib (`indexpath=""`), take the single data variable (its name will be `unknown`), mask missing values to NaN, and attach the projection from the GRIB keys (`gridType`, `LaDInDegrees`, `LoVInDegrees`, `Latin1/2InDegrees`, `orientationOfTheGridInDegrees`, first-point lat/lon, `DxInMetres`/`DyInMetres`, `Nx`/`Ny`, R = 6371229 for shapeOfTheEarth 6) as attrs. cfgrib exposes them as `GRIB_*` attrs; otherwise read them with eccodes.
-  - [x] Create `wogm/grids.py`. Write `projected_sampler(attrs) -> callable(lon, lat) -> (fi, fj)`, using pyproj `+proj=lcc +lat_1 +lat_2 +lat_0=LaD +lon_0=LoV +R=6371229` or `+proj=stere +lat_0=90 +lat_ts=LaD +lon_0=orientation +R=6371229`. Origin = forward(first point); fi = (x − x0)/Dx; fj = (y − y0)/Dy (`jScansPositively=1`). Add bilinear interpolation on (fj, fi) and NaN outside `[0, N−1]`. Move the current `render.sample` behind a `latlon` branch, so `render_tile` picks the sampler from the DataArray attrs.
-  - [x] `wogm/sources.py`: add a `dafs` source (hourly runs, product-specific fhrs: gtg 0–18, ifi 1–18).
-  - [x] `wogm/layers.py`: add `gtg_edr`. Source dafs/gtg, var `EDPARM`, levels FL010–FL450 in steps of 10 (UI default FL340), units `m^(2/3) s^-1`, discrete bins `[0.15, 0.20, 0.44, 0.79]` (AWC GFA medium-aircraft thresholds, cited in a comment), values below 0.15 transparent. Add `ifi_prob`: dafs/ifi, `ICPRB`, FL010–FL300 in steps of 10 (UI default FL100), 0–1 shown as %, values < 0.05 transparent. Add `ifi_sev`: dafs/ifi, parm=37, codes 1–4 = trace/light/moderate/severe (table 4.228), 0 transparent, categorical colours.
-  - [x] `wogm/app.py`: route DAFS layers through the dafs source. `fhr` is validated per layer. A tile fully outside the grid returns 200 with a transparent PNG, and the empty tile is cached too. Bound the in-memory field cache by bytes (one 3 km field is about 7.6 MB as float32; cap at about 200 MB).
-  - [x] `web/main.js`: a layer selector (t2m / GTG / IFI prob / IFI severity) and a level selector populated from `layer.levels`. The fhr slider uses `layer.fhrs` and the DAFS run label. Show the attribution "NOAA/NWS DAFS (GTG v4, IFI v2)" for DAFS layers.
-  - [x] Tests (offline). `tests/fixtures/dafs_gtg_sample.idx`: about 6 real lines copied from `dafs.t00z.gtg.3km.conus.f003.grib2.idx`, including an `EDPARM` FL340 line, a `parm=50` line and the last line. Do the same for `tests/fixtures/dafs_ifi_sample.idx`. `tests/test_dafs.py`: idx parsing with var strings that contain spaces; FL → level matching for both rounding styles (`10363` and `3048`/`152.4`); URL building (flat dir); fhr validation (IFI f000 rejected). `tests/test_grids.py`: (a) the projected sampler maps the four verified CONUS corners to grid indices (0,0), (1798,0), (0,1058), (1798,1058) within 1e-6. Corners (lat, lon east): (21.138123, 237.280472), (21.140547, 287.710282), (47.838623, 225.904520), (47.842195, 299.082807). Do the same for the AK corners (41.612949, 185.117126), (51.725560, 231.526897), (55.605448, 156.436843), (76.337657, 244.224263) at (0,0), (1298,0), (0,918), (1298,918). (b) A synthetic LCC field whose value is its own latitude, sampled at tile pixel centres, reproduces latitude within 0.05°. (c) Points over Europe return NaN.
+  - [ ] `wogm/config.py`: add `WOGM_TILE_CACHE_MB=2048`, `WOGM_GRIB_CACHE_MB=3072`, `WOGM_TILE_RATE_PER_MIN=600`, `WOGM_TILE_BURST=120`, `WOGM_COLD_TILE_PER_MIN=30`, `WOGM_API_RATE_PER_MIN=30`, `WOGM_TRUST_PROXY=0`, `WOGM_DOCS=1`.
+  - [ ] Create `wogm/cache.py`: a size scan of `data/tiles` and the GRIB dirs, and `prune(dir, cap_bytes)`. It first deletes runs outside the M8a window, then the oldest files by mtime, until 90 % of the cap. It runs at startup, then after every 500 new files or every 10 min, whichever comes first (in a background thread; never inside a request's lock). Add a CLI `python -m wogm.cache prune`.
+  - [ ] `wogm/limits.py`: `ClientLimiter` token buckets keyed by client IP (`request.client.host`; `X-Forwarded-For` first hop only if `WOGM_TRUST_PROXY=1`), at most 10,000 tracked clients (LRU). Three buckets: tiles, cold tiles (charged only when a field is not cached), and AWC endpoints. Over the limit → **429** with `Retry-After`.
+  - [ ] `wogm/app.py`: `GZipMiddleware(minimum_size=1000)`. PNGs are skipped by content type (check that Starlette does not compress `image/png`, or exclude it). Headers on all responses: `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`. `docs_url`/`openapi_url` are disabled when `WOGM_DOCS=0`.
+  - [ ] Tests: `tests/test_cache.py` (synthetic files in `tmp_path`: out-of-window runs deleted first, then oldest first, ends ≤ 90 % of the cap); `tests/test_limits.py` (bucket refill with a fake clock; 429 after the burst; separate clients independent; proxy header ignored unless trusted); `tests/test_app.py` (`/api/pireps` with `Accept-Encoding: gzip` → `content-encoding: gzip`; tile PNG not gzipped; `WOGM_DOCS=0` → `/docs` 404).
 - Acceptance criteria:
-  - `uv sync` exits 0; `uv run python -c "import pyproj; print(pyproj.__version__)"` prints `3.8.0`.
-  - `uv run pytest -q` and `uv run ruff check .` pass.
-  - `uv run python -m wogm.dafs fetch --latest --product gtg --fhr 1 --var EDPARM --fl 340` prints a 10-digit run (any hour) and writes `data/dafs/<run>/gtg_EDPARM_FL340_f001.grib2` of 0.3–3 MB. It does not download the full 157 MB file: the WORKLOG records the byte count.
-  - With the server running, `curl -s -o data/gtg_in.png -w "%{http_code} %{content_type}\n" "http://127.0.0.1:8000/tiles/gtg_edr/latest/1/4/3/5.png?level=FL340"` prints `200 image/png`. Then `uv run python -c "from PIL import Image; print(Image.open('data/gtg_in.png').getextrema()[3])"` prints an alpha range whose max is > 0 (z4/3/5 covers 112.5–90° W, 41–56° N; its southern part overlaps the CONUS grid). Turbulence may be below the 0.15 threshold everywhere in quiet weather. If the max alpha is 0, repeat with `gtg_edr` at FL100–FL450 or `ifi_prob` before calling it FAIL.
-  - `curl -s -o data/gtg_out.png -w "%{http_code}\n" "http://127.0.0.1:8000/tiles/gtg_edr/latest/1/4/8/8.png?level=FL340"` prints `200`, and its alpha extrema are `(0, 0)` (outside CONUS).
-  - `curl -s -o NUL -w "%{http_code}\n" "http://127.0.0.1:8000/tiles/ifi_prob/latest/0/4/3/5.png?level=FL100"` prints `404` (IFI has no f000). Use `-o /dev/null` in Git Bash.
-  - `curl -s http://127.0.0.1:8000/api/layers` lists `gtg_edr`, `ifi_prob` and `ifi_sev` with `source`, `levels` and `fhrs`.
-  - Visual: a headless Chrome screenshot of `http://127.0.0.1:8000/?layer=ifi_prob&level=FL100&fhr=1`, saved to `data/m4a.png`. The overlay is confined to the CONUS domain and aligned with the US coastlines and Great Lakes. Otherwise mark UNVERIFIED.
-- Stretch (optional, separate WORKLOG lines): `ifi_ak_prob` (polar stereographic; tests already cover the sampler); `gtg_cat`/`gtg_mwt`/`gtg_cit` components; `gtg_colmax` (`MXEDPRM`, no level); SLD hatch.
-- Out of scope: archiving DAFS beyond NOMADS retention; GTG nowcast; WAFS.
+  - `WOGM_TILE_CACHE_MB=1 uv run python -m wogm.cache prune` on a `data/tiles` larger than 1 MB leaves `du -sm data/tiles` ≤ 1.
+  - `curl -s -H "Accept-Encoding: gzip" -D - -o /dev/null "http://127.0.0.1:8000/api/advisories?type=isigmet" | grep -i content-encoding` prints `content-encoding: gzip`.
+  - `for i in $(seq 1 40); do curl -s -o /dev/null -w "%{http_code}\n" "http://127.0.0.1:8000/api/advisories?type=sigmet"; done | sort | uniq -c` shows some `429` lines (30/min default) and no upstream GETs beyond the first in the server log.
+- Out of scope: auth, TLS, CSP for the Google/unpkg scripts (later, with hosting), Redis.
 
-### M5 — AWC PIREPs and SIGMET / G-AIRMET overlays (merged former M5 + M6) — **DONE** (reactivate/M5; Google mode UNVERIFIED, no key)
-- Goal: toggle live PIREPs (turbulence/icing icons, colour by intensity) and current SIGMET, international SIGMET and G-AIRMET polygons on top of the tile layers. This is the public replacement for the legacy PIREP scripts and the proprietary SIGWX feed.
+### M6 — Embeddable tile API for developers
+- Goal: a developer can embed `gtg_edr`/`ifi_*` tiles and the GeoJSON overlays from another origin in MapLibre GL, OpenLayers or Leaflet, using documented URL templates and TileJSON.
 - Tasks:
-  - [x] Create `wogm/awc.py`: one client for `https://aviationweather.gov/api/data/{pirep,airsigmet,isigmet,gairmet}?format=json` (generic User-Agent, 10 s timeout). Cache per (endpoint, params) server-side with a TTL of 5 min, so at most 1 upstream request per minute per endpoint. Normalise each response to a GeoJSON `FeatureCollection`. PIREP properties: time, FL, turbulence/icing intensity and type, aircraft, raw text. Advisory properties: hazard, severity, base/top FL, valid times. Truncation warning when the API returns 400 entries.
-  - [x] `wogm/app.py`: `GET /api/pireps?bbox=&age=` (defaults: CONUS bbox, 2 h) and `GET /api/advisories?type=sigmet|isigmet|gairmet`.
-  - [x] Create `web/img/pirep-turb-*.svg` and `pirep-ice-*.svg`, self-made (light/moderate/severe).
-  - [x] `web/main.js`: Leaflet `L.geoJSON` layers with popups; Google mode uses `map.data` with an InfoWindow. Add toggles and a manual refresh; auto-refresh every 5 min. When a GTG/IFI layer at FL*n* is shown, optionally filter PIREPs to ±2000 ft of FL*n* (the "verification overlay").
-  - [x] Tests: `tests/fixtures/awc_pirep_sample.json`, `awc_airsigmet_sample.json`, `awc_isigmet_sample.json` and `awc_gairmet_sample.json`, recorded once (record the fetch date in a header comment of the test; no live network in tests). `tests/test_awc.py` covers normalisation, the cache TTL (monkeypatched clock) and the FL filter.
+  - [ ] `wogm/config.py` + `wogm/app.py`: `WOGM_CORS_ORIGINS` (empty = no CORS headers, the default per decision 4; a comma list or `*`). Use `CORSMiddleware` with `allow_methods=["GET"]`, no credentials, and expose `X-WOGM-Run` and `Retry-After`.
+  - [ ] `wogm/app.py`: `Cache-Control: public, max-age=300` on `/api/pireps` and `/api/advisories`; `max-age=3600` on `/api/layers` and the legends.
+  - [ ] `wogm/app.py`: `GET /tilejson/{layer}.json?level=&fhr=&run=latest` returns a TileJSON 3.0.0 document: `tilejson: "3.0.0"`, `name`, `description`, `attribution` (NOAA/NWS DAFS or GFS + "Not for operational use"), `tiles` (an absolute URL built from the request base URL with the **resolved** run id and level/fhr), `minzoom 0`, `maxzoom 7`, `bounds` (DAFS CONUS bbox from the grid corners; GFS `[-180,-85.0511,180,85.0511]`), `scheme: "xyz"`, and the extension fields `wogm:run`, `wogm:valid`, `wogm:legend` (the legend URL). Return 404 for unknown layers, levels and fhrs (reuse the tile validation).
+  - [ ] Create `web/examples/maplibre.html` (MapLibre GL 6.22.0 from a CDN with SRI; raster source from the TileJSON URL; a GeoJSON source from `/api/advisories?type=sigmet`), `web/examples/openlayers.html` (ol 10.11.0, XYZ source + GeoJSON vector layer) and `web/examples/leaflet.html`. Each reads the API base from `?api=http://127.0.0.1:8000`.
+  - [ ] Tests: `tests/test_app.py`: CORS absent by default; with `WOGM_CORS_ORIGINS=http://127.0.0.1:8002` an `Origin` request gets `access-control-allow-origin` on `/tiles`, `/tilejson`, `/api/pireps`; the TileJSON has the required keys, `tiles[0]` contains the resolved 10-digit run and `level=FL340`, the bounds for DAFS lie within the CONUS corners; 404 cases.
 - Acceptance criteria:
-  - `uv run pytest -q` and `uv run ruff check .` pass.
-  - `curl -s "http://127.0.0.1:8000/api/pireps?bbox=20,-130,55,-60&age=2"` and `curl -s "http://127.0.0.1:8000/api/advisories?type=isigmet"` both return JSON with `"type":"FeatureCollection"`. The feature count may be 0 at quiet times; record it.
-  - Calling the same endpoint twice within 5 min makes only one upstream request. The test proves this, and the server log shows it.
-  - Visual: a headless screenshot with PIREPs + `gtg_edr` FL340 saved to `data/m5.png`, otherwise UNVERIFIED.
-- Out of scope: verification statistics (M7); WAFS SIGWX charts (no anonymous source verified).
+  - `curl -s "http://127.0.0.1:8000/tilejson/gtg_edr.json?level=FL340&fhr=1"` returns JSON with `"tilejson":"3.0.0"` and one `tiles` URL. `curl -s -o /dev/null -w "%{http_code}\n"` on that URL (with `{z}/{x}/{y}` → `4/3/5`) prints `200`.
+  - Start the API with `WOGM_CORS_ORIGINS=http://127.0.0.1:8002`, plus `uv run python -m http.server 8002 -d web/examples`. Take a headless Chrome screenshot of `http://127.0.0.1:8002/maplibre.html?api=http://127.0.0.1:8000` into `data/m6_maplibre.png`: GTG FL340 tiles and SIGMET polygons are visible, and there are no CORS errors in the console (CDP). Do the same for `openlayers.html` (`data/m6_ol.png`). Otherwise mark UNVERIFIED.
+  - Without `WOGM_CORS_ORIGINS`, the same MapLibre page logs a CORS error (proving the opt-in works).
+- Out of scope: vector tiles, WMS, API keys, a hosted demo.
 
-### M4 — Flight-level wind speed and temperature from GFS (deprioritised)
-- Goal: GFS wind speed (kt) and temperature at FL100/180/240/300/340/390 (≈700/500/400/300/250/200 hPa) as global layers, reusing the M3/M4a level selector.
+### M4b — GTG-N 15-minute turbulence nowcast layer (CONUS)
+- Goal: a `gtgn_edr` layer shows the latest NOAA GTG-N nowcast (EDR, FL010–FL450) as XYZ tiles, with its 15-minute valid time.
+- Verified facts (planner probe, 2026-12-10/11 UTC; see Dependency health): URL `https://nomads.ncep.noaa.gov/pub/data/nccf/com/gtgn/prod/gtgn.YYYYMMDD/HH/gtgn.tHHMMz.3km.grib2`, MM ∈ {00,15,30,45}; no idx; Range works; 51 messages, all 0-19-30 at `heightAboveSea` levels identical to DAFS GTG (FL340 → 10363 m); grid identical to DAFS CONUS; `forecastTime 0`.
 - Tasks:
-  - [ ] `wogm/gfs.py`: fetch `UGRD`/`VGRD`/`TMP`/`HGT` at `"<p> mb"` levels via idx (HGT is needed by M7).
-  - [ ] `wogm/layers.py`: `wspd_fl` (from U/V, m/s → kt), `t_fl` (°C). The FL → hPa table comes from `legacy/gfs/convert_variable.ncl` / `tod_utils.ncl` `get_fl_pressure` where applicable; cite the line in a comment. Otherwise use the ICAO standard atmosphere.
-  - [ ] Support two-variable layers in `app.get_field` (a derived field from U and V).
-  - [ ] Tests: wind speed from U/V and the FL → hPa mapping.
-- Acceptance criteria: `uv run pytest -q` passes. `curl -s -o data/w.png -w "%{http_code} %{content_type}\n" "http://127.0.0.1:8000/tiles/wspd_fl/latest/0/2/1/1.png?level=FL340"` prints `200 image/png`. `/api/layers` lists `wspd_fl` and `t_fl` with levels.
-- Out of scope: wind barbs and streamlines.
+  - [ ] Create `wogm/gtgn.py`: `grib_url(t)`, `latest_time(now)` (HEAD back in 15-min steps for up to 2 h, starting at now − 2 min), `parse_time_id("YYYYMMDDHHMM")`, `walk_index(url, client) -> list[IdxEntry]` (sequential 300-byte Range GETs on one kept-alive client. Parse section 0 `total length` (bytes 8–15) and section 4 `parameterCategory`/`parameterNumber`/level type/scale/value. Stop at the file length from the first `Content-Range`. Check that every message starts with `GRIB` and edition 2. Count each request against the M8a NOMADS budget), cache it as `data/gtgn/<time>/index.json`, `fetch_field(t, fl)` (find the level within 1 m, then one Range GET, atomic write to `data/gtgn/<time>/gtgn_EDPARM_FL<nnn>.grib2`). Reuse `dafs.open_field` (projection attrs) and `dafs.find_level` where possible. Add a CLI `python -m wogm.gtgn fetch --latest --fl 340`.
+  - [ ] `wogm/sources.py`: a `gtgn` source with 15-min cycles, 12-digit run ids, `fhrs = (0,)`, and `allowed_runs` = latest 8 (M8a). `wogm/app.py`: accept `\d{10}|\d{12}` per source (GTG-N 12 only), and route `source == "gtgn"` in `load_field`.
+  - [ ] `wogm/layers.py`: `gtgn_edr` (source gtgn, var EDPARM, levels FL010–FL450, default FL340, same bins/colours as `gtg_edr`, alpha 0.7, attribution "NOAA/NWS AWC GTG-N nowcast").
+  - [ ] `web/main.js`: for single-fhr layers, hide the slider and show "Nowcast valid HH:MM UTC". Refresh `latest` every 15 min while the layer is shown.
+  - [ ] Tests (offline): `tests/fixtures/gtgn_headers.bin` (the first 300 bytes of 3 real messages plus one fake non-GRIB block, recorded from the probe file `gtgn.t2300z` of 2026-12-10, about 1 KB), `tests/test_gtgn.py` (walk with a mocked transport serving those headers at the right offsets → 3 entries with correct offsets/lengths/levels; a non-GRIB block raises; URL/time-id building; latest-time stepping), `tests/test_app.py` (`gtgn_edr` in `/api/layers`; a 12-digit run is accepted only for gtgn; a 10-digit run on gtgn → 400).
+- Acceptance criteria:
+  - `uv run python -m wogm.gtgn fetch --latest --fl 340` prints a 12-digit time and writes `data/gtgn/<time>/index.json` (51 entries) and `gtgn_EDPARM_FL340.grib2` of 0.3–1 MB. The WORKLOG records the total bytes (≈ 15 KB index + one record) and the elapsed time.
+  - `curl -s -o data/gtgn.png -w "%{http_code} %{content_type}\n" "http://127.0.0.1:8000/tiles/gtgn_edr/latest/0/4/3/5.png?level=FL340"` prints `200 image/png`. The alpha max is > 0 in non-quiet weather (the probe field had 10 % ≥ 0.15 at FL340); otherwise try FL300–FL400 before calling it UNVERIFIED.
+  - `curl -s http://127.0.0.1:8000/api/layers` lists `gtgn_edr` with `"fhrs":[0]` and 45 levels.
+  - Headless screenshot of `/?layer=gtgn_edr&level=FL340&overlays=pireps&flfilter=1` saved to `data/m4b.png`. Otherwise UNVERIFIED.
+- Out of scope: GTG-N history/animation beyond the latest 8 times; the GTG-N components (if any appear later).
 
-### M7 — Global GTG-style diagnostics from GFS, benchmarked against DAFS GTG v4 and PIREPs (re-scoped)
-- Goal: port the owner's legacy GTG diagnostics to numpy and serve a global `gfs_turb` index layer. Measure its skill over CONUS against DAFS GTG v4 EDR and PIREPs, instead of asserting Fortran equivalence.
+### M7 — Open verification of DAFS GTG/IFI (and GTG-N) against PIREPs
+- Goal: a CLI writes daily, honest contingency scores of the official 3 km products against PIREPs, and a small page shows them. Jetcalm's published method serves as the benchmark.
 - Tasks:
-  - [ ] Create `wogm/turbulence.py`: one function per selected subroutine of `legacy/gfs/gtg.f90` (vertical wind shear, deformation, Ellrod TI1/TI2, Richardson number, DTF; named after the Fortran), with periodic-longitude finite differences on the 0.25° grid. Combine them into an index scaled to EDR-like units (method documented; the scaling follows `legacy/gfs/gtg_scale_utils.ncl`).
-  - [ ] `wogm/layers.py`: `gfs_turb` with FL levels and the same EDR bins as `gtg_edr`.
-  - [ ] Create `wogm/verify.py` and the CLI `python -m wogm.verify --valid YYYYMMDDHH --fl 340`. Regrid DAFS EDPARM to the GFS 0.25° grid over CONUS (block mean), then compute the Pearson correlation and POD/FAR at EDR ≥ 0.20 between `gfs_turb` and DAFS. Score both against AWC PIREPs within ±1 h and ±2000 ft (ported from `legacy/gfs/turb_verification.ncl` / `turb_score.ncl`). Write `data/verify/<valid>_FL<nnn>.json`.
-  - [ ] Tests: analytic fields in `tests/test_turbulence.py` (solid-body rotation gives zero deformation; linear shear gives a known VWS; a uniform field gives zero gradients) and contingency-table maths in `tests/test_verify.py`.
-- Acceptance criteria: `uv run pytest -q` passes. `/tiles/gfs_turb/latest/6/2/1/1.png?level=FL340` returns 200 `image/png`. `uv run python -m wogm.verify --valid <a valid time within NOMADS DAFS retention> --fl 340` writes the JSON with `corr`, `pod`, `far`, `n_pireps`. The WORKLOG reports the numbers honestly; there is no pass threshold on skill this round.
-- Out of scope: calibrating weights against PIREPs; Fortran numerical equivalence (no gfortran; `gtg.so` is macOS-only); a long-period archive (DAFS keeps about 2 days on NOMADS, so the benchmark is a snapshot).
+  - [ ] Spike first (record it in the WORKLOG): read Jetcalm's `docs/verification.md` and its scoring code (https://github.com/JuicyPasta/jetcalm-data). Note its matching window, thresholds and the "agreement" definition, so our numbers can be compared or explained.
+  - [ ] Create `wogm/verify.py`: `collect_pireps(date)` (24 × `pirep?date=…&age=1` CONUS calls through `AwcClient`, cached to `data/verify/pireps/<date>.json`; reaches ≥ 9 days back, verified), `match(pireps, product)`: valid hour = nearest hour (DAFS: the f001 field of run valid−1 h; GTG-N: the nearest 15-min time), level = nearest 1000 ft (GTG) / 500 ft → FL in 1000-ft steps (IFI), value = max over the 3×3 cells around the PIREP. Count only PIREPs with a reported turbulence/icing intensity, including NEG as a "no" event. `score(matches)`: 2×2 tables at the light (EDR ≥ 0.15 vs PIREP ≥ LGT) and moderate (≥ 0.20 vs ≥ MOD) thresholds; POD, FAR, CSI, PSS (Peirce skill score), n. IFI uses severity ≥ light/moderate vs icing PIREP. Budget: at most `--max-records 200` DAFS records per run, choosing the (valid hour, level) pairs with the most PIREPs. This keeps one day under NOMADS limits (200 hits, ~200 MB).
+  - [ ] CLI: `python -m wogm.verify --date YYYYMMDD [--products gtg,ifi,gtgn] [--max-records 200]` writes `data/verify/<date>.json` (`{date, products: {gtg: {light: {...}, moderate: {...}, n}, ...}, method, limits}`).
+  - [ ] `wogm/app.py`: `GET /api/verify` (list of dates) and `/api/verify/{date}`. Create `web/verify.html` (a static table of scores per day and product, with the method text and the "not for operational use" note).
+  - [ ] Tests: `tests/test_verify.py`, offline: contingency maths on hand-made tables; 3×3 max; level and hour matching; NEG handling; the record budget picks the densest pairs; a JSON schema round-trip.
+- Acceptance criteria:
+  - `uv run python -m wogm.verify --date <yesterday UTC, inside the DAFS retention> --products gtg,ifi --max-records 50` exits 0 and writes `data/verify/<date>.json` with `n > 0` for GTG and `pod`, `far`, `csi` and `pss` for both thresholds. The WORKLOG reports the numbers and the NOMADS hits used (≤ 50 + idx). There is **no skill pass threshold**.
+  - `curl -s http://127.0.0.1:8000/api/verify` lists that date. A headless screenshot of `/verify.html` saved to `data/m7.png` shows the table.
+  - The WORKLOG has a short comparison paragraph against Jetcalm's method (what is comparable and what is not).
+- Out of scope: a global GFS diagnostic (decision 3); long archives (DAFS ~2 days, GTG-N ~1 day: run it daily via M8); calibration.
 
-### M8 — Scheduled ingest, cache bounds, exposure hardening, container
-- Goal: one command or container keeps the latest GFS/DAFS data fresh, with a bounded disk cache, and the server is safe to expose beyond localhost.
-- Tasks: `wogm/ingest.py --once|--loop` (poll for new GFS/DAFS cycles, fetch configured fields, optionally pre-render z0–z3, prune runs older than N and tiles above a size cap). Restrict explicit `run` values to runs in the manifest or the last N days (404 otherwise). Make the basemap URL configurable, with docs for a hosted or self-hosted basemap (OSM policy). Keep the "Not for operational use" disclaimer in the README and on the page (already done in M3). Write `Dockerfile` (python:3.12-slim + uv), `compose.yaml` and `.env.example` (data dir, cache caps, basemap URL).
-- Acceptance criteria: `docker build -t wogm .` succeeds; `docker run --rm wogm uv run pytest -q` passes; `uv run python -m wogm.ingest --once --keep 2` leaves at most 2 runs per source under `data/gfs/` and `data/dafs/`; `curl -s -o NUL -w "%{http_code}\n" http://127.0.0.1:8000/tiles/t2m/2026010100/0/0/0/0.png` prints `404` (old run outside the window).
-- Out of scope: cloud deployment, TLS, auth (hosting stays local-only per the user's answer).
+### M4 — Flight-level wind speed and temperature from GFS (context layer, lowest priority)
+- Goal: global GFS wind speed (kt) and temperature at FL100/180/240/300/340/390 as context under the hazard layers.
+- Tasks:
+  - [ ] `wogm/gfs.py`: fetch `UGRD`/`VGRD`/`TMP` at `"<p> mb"` (700/500/400/300/250/200) via idx.
+  - [ ] `wogm/layers.py`: `wspd_fl` (from U/V, m/s → kt), `t_fl` (°C). FL → hPa from the ICAO standard atmosphere (cite it in a comment).
+  - [ ] `wogm/app.py`: derived two-variable fields in `load_field` (U and V fetched through the M8a single-flight/budget path).
+  - [ ] Tests: wind speed from U/V; FL → hPa; layer metadata.
+- Acceptance criteria: `curl -s -o data/w.png -w "%{http_code} %{content_type}\n" "http://127.0.0.1:8000/tiles/wspd_fl/latest/0/2/1/1.png?level=FL340"` prints `200 image/png`; `/api/layers` lists `wspd_fl` and `t_fl` with 6 levels.
+- Out of scope: barbs, streamlines, HGT.
+
+### M8 — Scheduled ingest, configurable basemap, container (remaining hardening)
+- Goal: one command or container keeps the latest GFS/DAFS/GTG-N data fresh, runs the daily verification, and works with a basemap other than OSM.
+- Tasks:
+  - [ ] Create `wogm/ingest.py --once|--loop`: poll for new cycles per source; prefetch configured fields (default: GTG FL300–FL390 f001–f006, IFI FL100 f001–f006, GTG-N FL340, t2m f000–f048) inside the M8a budgets; optionally pre-render z0–z3; call `cache.prune`; run `verify --date yesterday` once per day.
+  - [ ] Configurable basemap: `BASEMAP_URL`/`BASEMAP_ATTRIBUTION` in `web/config.example.js` and the `/config.js` stub; document hosted/self-hosted options (OSM policy).
+  - [ ] Create `Dockerfile` (python:3.12-slim + uv, non-root, `--host 0.0.0.0` only inside the container), `compose.yaml`, `.env.example` (all `WOGM_*` settings with the defaults from decision 5).
+- Acceptance criteria: `docker build -t wogm .` succeeds; `docker run --rm wogm uv run pytest -q` passes; `uv run python -m wogm.ingest --once` leaves at most `WOGM_KEEP_RUNS_*` runs per source under `data/`; the WORKLOG records the NOMADS hits for one `--once` pass (must be ≤ the budget).
+- Out of scope: cloud deployment, TLS, auth (unless decision 2 changes the hosting target).
 
 ## Risks
-- **DAFS retention and availability.** NOMADS lists only about 2 days, and no AWS mirror was found, so DAFS layers need NOMADS online. Historic DAFS tiles disappear after about 2 days, and M7 benchmarks are snapshots. Mitigation: per-record range requests, a disk cache, and keeping verification JSON outputs.
-- **DAFS format drift.** The fields use `tablesVersion=2`, so eccodes labels them `unknown`. DAFS v1.0 is new (SCN 25-80; an update notice exists), and its HRRR basis may change if NOAA replaces HRRR (not verified). Mitigation: select by idx strings plus parameter numbers, keep idx fixtures, and assert the grid keys at load (fail loudly when Nx/Ny/LoV change).
-- **NOMADS throttling.** Heavy clients get blocked. Each tile field is about 1 MB, and fields are cached per (run, fhr, level). Never fetch full 157 MB files.
-- **Memory and latency for 3 km fields.** About 7.6 MB per field; a byte-bounded cache is required (M4a). First-tile latency includes the download (about 1 s measured for 1 MB).
-- **Quiet-weather acceptance.** GTG/IFI tiles can be legitimately empty above the display thresholds. The M4a criteria allow alternative levels or layers before declaring FAIL.
-- **Google mode is still unverified.** Without a key it stays UNVERIFIED (Decision 3). Its overlay also behaves differently above z7.
-- **OSM tile policy.** Fine for local development only. M8 makes the basemap configurable before any exposure.
-- **Unbounded cache and arbitrary-run downloads** (evaluator step 12). Acceptable while local-only; fixed in M8.
-- **Not authoritative.** A hobby or research tile server must not be used for flight planning. The disclaimer was added in M3, with the attribution to NOAA/NWS (and NOAA/NWS AWC for the M5 overlays).
-- ~~Stale `CLAUDE.md`~~ — resolved 2026-12-10 (orchestrator applied the edits at the user's request).
-- **GFSv17.** 0p50/1p00 removal and possible record changes; mitigated by 0p25-only and idx-string selection.
+- **NOMADS limits and retention.** The policy is 120 hits/min per IP (2021 notice), DAFS keeps about 2 days and GTG-N about 1 day, with no AWS mirror found. A GTG-N index walk costs 51 hits per 15-min file. Mitigation: the M8a budget of 60/min, cached indexes, only the latest N runs, and daily verification snapshots.
+- **GTG-N format drift.** It has no idx, `tablesVersion 2`, and the record order was observed in one file only. Mitigation: walk-and-validate (GRIB magic, edition, cat/num), selection by level value rather than position, and loud failure on grid-key changes (shared with DAFS).
+- **Verification honesty.** PIREPs are sparse, biased to routes and to "events", and NEG reports are under-reported. The scores are indicative only, with no pass threshold, and the method and limits are published next to the numbers.
+- **Over-tight defaults.** The M8b per-client limits could throttle a legitimate fast slider user. Mitigation: the M5b debounce lands first, and all limits are env-configurable (decision 5).
+- **Jetcalm and commercial overlap.** Turbulence-only competitors exist. The differentiators stay icing (IFI), 3 km CONUS, GTG-N tiles and open verification. Re-check the market in each evaluation.
+- **CORS hot-linking.** It is off by default (decision 4), and M8b limits apply per client.
+- **Google mode and CI stay unverified** until a key or a push is provided (decision 1).
+- **OSM tile policy** applies to any non-local use until M8 makes the basemap configurable.
+- **Not authoritative.** The "Not for operational use" note stays on every page, layer and verification output.
 
 ### Could not verify (this round)
-- The exact meaning of the IFI `SIPD` value −0.1 (the observed minimum; probably "no SLD / not applicable", while NCEP's table points SIPD at code table 4.207, which does not match continuous values). M4a treats values < 0 as transparent and keeps SLD as a stretch task.
-- Whether DAFS exists on AWS or another long-retention mirror (only one guessed bucket name was probed).
-- The NOMADS retention policy for DAFS. "About 2 days" comes from the listing on 2026-12-10, not from documentation.
-- The contents of the DAFS update notice (`scn25-80_Update_DAFS_aad.pdf`); only the original SCN 25-80 text was read.
-- Google Maps mode rendering (no key), as in round 1.
-- Whether NOAA plans to change DAFS's HRRR basis (e.g. to RRFS) and when.
-- The CI workflow run, until the user pushes (M2b).
+- The GTG-N retention policy (only the listing was seen: about 1 day). Whether the record order and count (51) are stable across files: only `t2300z` 2026-12-10 was walked. Whether GTG-N exists on AWS.
+- Whether the NOMADS 120 hits/min limit is still current (the notice dates from 2021) and what blocking it triggers.
+- Whether AWC `pirep` accepts fractional `age` for 30-min windows (only `age=1` with `date` was tested). The exact PIREP history depth (≥ 9 days and < 30 days observed; 204 for 2026-11-10).
+- The time span of `aircraftreports.cache.csv.gz`.
+- Whether the DAFS GTG eastern-edge band is persistent: it was seen by the evaluator in 2 runs/levels and is absent in the one GTG-N field checked.
+- MapLibre's CORS behaviour for raster tiles (to be shown in M6), Google Maps mode, and the CI run.
+- Jetcalm's exact verification method (the M7 spike reads it).

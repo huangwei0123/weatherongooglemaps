@@ -5,8 +5,25 @@
 
 export const AWC_ATTRIBUTION = 'Reports: <a href="https://aviationweather.gov/">NOAA/NWS AWC</a>';
 const REFRESH_MS = 5 * 60 * 1000; // matches the server-side cache TTL
-const SEVERITIES = ["light", "moderate", "severe"];
-const RANK = { none: 0, light: 1, moderate: 2, severe: 3 };
+// PIREP symbols. Each stroke colour equals the bin colour of the same category in the tile legend
+// (turbulence: gtg_edr light/moderate/severe/extreme; icing: ifi_sev trace/light/moderate/severe),
+// checked by tests/test_web_assets.py. Paths are literal so that test can find every icon.
+export const PIREP_ICONS = {
+  turb: {
+    light: "/img/pirep-turb-light.svg",
+    moderate: "/img/pirep-turb-moderate.svg",
+    severe: "/img/pirep-turb-severe.svg",
+    extreme: "/img/pirep-turb-extreme.svg",
+  },
+  ice: {
+    trace: "/img/pirep-ice-trace.svg",
+    light: "/img/pirep-ice-light.svg",
+    moderate: "/img/pirep-ice-moderate.svg",
+    severe: "/img/pirep-ice-severe.svg",
+  },
+};
+export const PIREP_ICON_SIZE = 16; // px
+const RANK = { none: 0, trace: 1, light: 2, moderate: 3, severe: 4, extreme: 5 };
 
 export const OVERLAYS = [
   { id: "pireps", label: "PIREPs" },
@@ -59,16 +76,23 @@ export function advisoryStyle(p, isLine = false) {
   };
 }
 
+// Display category of a PIREP symbol. The server folds EXTM into "severe" and TRC icing into
+// "light" (4-step categories); the legends have one more step, so the raw intensity refines them:
+// turbulence EXTM (or SEV-EXTM, ranges take the upper bound) -> extreme, icing TRC -> trace.
+export function pirepSeverity(p) {
+  const raw = (s) => String(s ?? "").trim().toUpperCase();
+  if (p.hazard === "turb" && /(^|-)EXTM$/.test(raw(p.turb_intensity))) return "extreme";
+  if (p.hazard === "ice" && raw(p.ice_intensity) === "TRC") return "trace";
+  return p.severity;
+}
+
 // "/img/pirep-turb-moderate.svg", or null for reports without turbulence/icing (drawn as a grey dot).
 export function pirepIcon(p) {
-  if ((p.hazard === "turb" || p.hazard === "ice") && SEVERITIES.includes(p.severity)) {
-    return `/img/pirep-${p.hazard}-${p.severity}.svg`;
-  }
-  return null;
+  return PIREP_ICONS[p.hazard]?.[pirepSeverity(p)] ?? null;
 }
 
 export function pirepRank(p) {
-  return RANK[p.severity] ?? 0;
+  return RANK[pirepSeverity(p)] ?? 0;
 }
 
 // ---------- popups (DOM nodes, text only: report text comes from an external source) ----------
@@ -253,7 +277,8 @@ export function initOverlays({ adapter, getLevel, params, onChange }) {
       const on = enabled();
       if (on.length) p.set("overlays", on.join(","));
       else p.delete("overlays");
-      if (flBox.checked) p.set("flfilter", "1");
+      // only while the filter applies: a layer without levels disables it
+      if (flBox.checked && !flBox.disabled) p.set("flfilter", "1");
       else p.delete("flfilter");
     },
     active: () => enabled().length > 0,

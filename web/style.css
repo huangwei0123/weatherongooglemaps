@@ -28,10 +28,49 @@ html, body {
   top: 10px;
   right: 10px;
   padding: 8px 12px;
+  min-width: 18em;
+  max-width: calc(100vw - 20px);
+  max-height: calc(100vh - 20px);
+  box-sizing: border-box;
+  overflow-y: auto;
+}
+
+#panel-body {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  min-width: 18em;
+  margin-top: 6px;
+}
+
+/* collapsed: only the toggle button remains */
+#panel.collapsed {
+  min-width: 0;
+  padding: 4px;
+}
+
+#panel.collapsed #layer-title {
+  display: none;
+}
+
+#panel-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: inherit;
+  padding: 3px 8px;
+  border: 1px solid #bbb;
+  border-radius: 4px;
+  background: #fff;
+  cursor: pointer;
+}
+
+#panel-toggle:hover {
+  background: #f0f0f0;
+}
+
+#panel-toggle .icon {
+  font-size: 15px;
+  line-height: 1;
 }
 
 #panel .row {
@@ -66,6 +105,11 @@ html, body {
 #valid-time {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+#valid-note {
+  font-size: 12px;
+  color: #6a4b00;
 }
 
 #legend {
@@ -199,6 +243,10 @@ html, body {
   width: 16px;
   height: 16px;
   vertical-align: middle;
+  margin-right: 1px;
+  /* the symbols are hollow; a mid-grey chip shows the pale (trace/light) strokes like on the map */
+  background: #9aa4ad;
+  border-radius: 3px;
 }
 
 #pirep-key .key-note {
@@ -240,4 +288,33 @@ html, body {
   max-height: 12em;
   overflow: auto;
   font-size: 11px;
+}
+
+/* Narrow screens (phones): the disclaimer moves to the top left, next to the zoom buttons, so it
+   does not cover the map attribution at the bottom; the legend sits above the attribution. */
+@media (max-width: 600px) {
+  #disclaimer {
+    top: 10px;
+    bottom: auto;
+    left: 54px;
+    right: auto;
+    max-width: calc(100vw - 180px);
+    font-size: 11px;
+  }
+
+  #legend {
+    bottom: 44px;
+    width: min(260px, calc(100vw - 30px));
+  }
+
+  #panel {
+    min-width: 0;
+  }
+
+  /* expanded, the panel spans the width: start it below the disclaimer instead of covering it */
+  #panel:not(.collapsed) {
+    top: 40px;
+    left: 10px;
+    max-height: calc(100vh - 50px);
+  }
 }

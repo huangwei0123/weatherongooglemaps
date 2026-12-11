@@ -2,12 +2,39 @@
 // Controls (layer, level, forecast-hour slider, opacity, legend) are driven by /api/layers, so any
 // layer the server lists (GFS 3-hourly, DAFS hourly GTG/IFI, ...) works without front-end changes.
 // AWC PIREP / SIGMET / G-AIRMET overlays (overlays.js) can be toggled on top of any tile layer.
-// URL parameters: ?layer=gtg_edr&fhr=3&level=FL340&overlays=pireps,sigmet&flfilter=1
+// URL parameters: ?layer=gtg_edr&fhr=3&level=FL340&overlays=pireps,sigmet&flfilter=1&opacity=70&panel=0
+//   opacity=0..100  keeps that opacity across layer switches (otherwise each layer's default alpha)
+//   panel=0|1       collapsed / expanded control panel (also remembered in localStorage)
 
-import { AWC_ATTRIBUTION, advisoryStyle, featureDetails, initOverlays, pirepIcon, pirepRank } from "./overlays.js";
+import {
+  AWC_ATTRIBUTION,
+  PIREP_ICON_SIZE,
+  advisoryStyle,
+  featureDetails,
+  initOverlays,
+  pirepIcon,
+  pirepRank,
+} from "./overlays.js";
+import {
+  debounce,
+  fhrIndexForValid,
+  formatRun,
+  formatRunValid,
+  formatValidMs,
+  nearestIndex,
+  pad3,
+  panelCollapsed,
+  parseOpacity,
+  validMs,
+} from "./util.js";
 
 const MAX_ZOOM = 7; // the server renders z0-z7
 const DEFAULT_OPACITY = 0.6;
+// The forecast slider updates its label on every input event, but the tile URL only on release
+// (change) or after this pause, so a drag does not make the server download every hour in between.
+const SLIDER_COMMIT_MS = 250;
+const PANEL_STORAGE_KEY = "wogm.panel";
+const ICON = PIREP_ICON_SIZE;
 const SOURCE_ATTRIBUTION = {
   gfs: 'Weather: <a href="https://www.nco.ncep.noaa.gov/pmb/products/gfs/">NOAA GFS</a>',
   dafs: 'Weather: <a href="https://nomads.ncep.noaa.gov/pub/data/nccf/com/dafs/prod/">NOAA/NWS DAFS (GTG v4, IFI v2)</a>',
@@ -18,7 +45,17 @@ const config = window.WOGM_CONFIG ?? { MAPS_API_KEY: "", MAP_ID: "" };
 const $ = (id) => document.getElementById(id);
 
 // Current selection; the overlay URL is derived from it.
-const state = { layers: [], layer: null, run: "latest", fhrIndex: 0, level: null, opacity: DEFAULT_OPACITY };
+// opacityPinned: opacity= was in the URL or the user moved the opacity slider, so layer switches
+// keep the opacity instead of resetting it to the new layer's alpha.
+const state = {
+  layers: [],
+  layer: null,
+  run: "latest",
+  fhrIndex: 0,
+  level: null,
+  opacity: DEFAULT_OPACITY,
+  opacityPinned: false,
+};
 // Latest run per source ("gfs", "dafs"), fetched once per page load.
 const runs = new Map();
 // Map adapter set by startLeaflet / startGoogle: { refresh(), setOpacity(o), setAttribution(html) }.
@@ -81,60 +118,100 @@ function attributionFor(layer) {
   return SOURCE_ATTRIBUTION[layer?.source] ?? DEFAULT_ATTRIBUTION;
 }
 
-function pad3(n) {
-  return String(n).padStart(3, "0");
-}
-
-function runDate(run) {
-  // "2026121012" -> Date (UTC)
-  return new Date(Date.UTC(+run.slice(0, 4), +run.slice(4, 6) - 1, +run.slice(6, 8), +run.slice(8, 10)));
-}
-
-function formatRun(run) {
-  // "2026121012" -> "2026-12-10 12Z"
-  return `${run.slice(0, 4)}-${run.slice(4, 6)}-${run.slice(6, 8)} ${run.slice(8, 10)}Z`;
-}
-
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-function formatValid(run, fhr) {
-  if (!/^\d{10}$/.test(run)) return "Valid —";
-  const d = new Date(runDate(run).getTime() + fhr * 3600e3);
-  const iso = d.toISOString(); // YYYY-MM-DDTHH:MM:SS.sssZ, always UTC
-  return `Valid ${WEEKDAYS[d.getUTCDay()]} ${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
-}
-
 function syncUrl() {
+  if (!state.layer) return;
   const p = new URLSearchParams(location.search);
   p.set("layer", state.layer.name);
   p.set("fhr", String(currentFhr()));
   if (state.level) p.set("level", state.level);
   else p.delete("level");
+  if (state.opacityPinned) p.set("opacity", String(Math.round(state.opacity * 100)));
+  else p.delete("opacity");
   overlays?.urlParams(p);
   history.replaceState(null, "", `${location.pathname}?${p}`);
 }
 
 function updateLabels() {
   const fhr = currentFhr();
+  const text = formatRunValid(state.run, fhr);
   $("fhr-label").textContent = `f${pad3(fhr)}`;
-  $("valid-time").textContent = formatValid(state.run, fhr);
+  $("valid-time").textContent = text;
   $("fhr").value = String(state.fhrIndex);
-  $("fhr").setAttribute("aria-valuetext", `f${pad3(fhr)}, ${formatValid(state.run, fhr)}`);
+  $("fhr").setAttribute("aria-valuetext", `f${pad3(fhr)}, ${text}`);
 }
 
+// A short note under the valid time after a layer switch moved it (e.g. GFS is 3-hourly).
+function setValidNote(text) {
+  const el = $("valid-note");
+  el.textContent = text ?? "";
+  el.hidden = !text;
+}
+
+// Apply the selection to the map (tile URL) and the address bar.
 function selectionChanged() {
   updateLabels();
   syncUrl();
   overlay?.refresh();
 }
 
+// Pending forecast-hour change from the slider or the arrow keys (see SLIDER_COMMIT_MS).
+const fhrCommit = debounce(selectionChanged, SLIDER_COMMIT_MS);
+
+function previewFhr(index) {
+  state.fhrIndex = index;
+  setValidNote(null);
+  updateLabels(); // labels follow immediately; tiles follow on commit
+}
+
 function stepFhr(delta) {
   if (!state.layer) return;
   const next = Math.min(state.layer.fhrs.length - 1, Math.max(0, state.fhrIndex + delta));
   if (next !== state.fhrIndex) {
-    state.fhrIndex = next;
-    selectionChanged();
+    previewFhr(next);
+    fhrCommit.schedule(); // holding an arrow key loads only the hour where it stops
   }
+}
+
+function setOpacity(o) {
+  state.opacity = o;
+  const pct = String(Math.round(o * 100));
+  $("opacity").value = pct;
+  $("opacity-label").textContent = `${pct}%`;
+  overlay?.setOpacity(o);
+}
+
+// ---------- collapsible panel ----------
+
+function setupPanel() {
+  const panel = $("panel");
+  const button = $("panel-toggle");
+  const apply = (collapsed) => {
+    panel.classList.toggle("collapsed", collapsed);
+    $("panel-body").hidden = collapsed;
+    button.setAttribute("aria-expanded", String(!collapsed));
+    button.title = collapsed ? "Show the controls" : "Hide the controls";
+    button.querySelector(".text").textContent = collapsed ? "Controls" : "Hide";
+  };
+  let stored = null;
+  try {
+    stored = localStorage.getItem(PANEL_STORAGE_KEY);
+  } catch {
+    // storage blocked (privacy mode): fall back to the URL / screen width
+  }
+  const params = new URLSearchParams(location.search);
+  apply(panelCollapsed({ param: params.get("panel"), stored, width: window.innerWidth }));
+  button.addEventListener("click", () => {
+    const collapsed = !panel.classList.contains("collapsed");
+    apply(collapsed);
+    try {
+      localStorage.setItem(PANEL_STORAGE_KEY, collapsed ? "0" : "1");
+    } catch {
+      // not persisted; the URL parameter still records it
+    }
+    const p = new URLSearchParams(location.search);
+    p.set("panel", collapsed ? "0" : "1");
+    history.replaceState(null, "", `${location.pathname}?${p}`);
+  });
 }
 
 // ---------- legend ----------
@@ -195,10 +272,6 @@ async function renderLegend(layer) {
 
 // ---------- controls ----------
 
-function nearestIndex(list, value) {
-  return list.reduce((best, h, i) => (Math.abs(h - value) < Math.abs(list[best] - value) ? i : best), 0);
-}
-
 // Wire the controls once; the handlers read the current state.layer.
 function setupControls() {
   const layerSel = $("layer");
@@ -212,14 +285,24 @@ function setupControls() {
   );
   layerSel.addEventListener("change", () => {
     const next = state.layers.find((l) => l.name === layerSel.value);
-    if (next) applyLayer(next, { fhr: currentFhr(), level: state.level }).catch(console.error);
+    if (!next) return;
+    fhrCommit.cancel(); // the switch below applies the current hour anyway
+    // keep the valid time (run + fhr), not the forecast hour: runs and steps differ per source
+    applyLayer(next, {
+      fhr: currentFhr(),
+      validMs: validMs(state.run, currentFhr()),
+      level: state.level, // null when coming from a layer without levels -> the new default
+      switching: true,
+    }).catch(console.error);
   });
 
   const fhr = $("fhr");
   fhr.addEventListener("input", () => {
-    state.fhrIndex = Number(fhr.value);
-    selectionChanged();
+    previewFhr(Number(fhr.value));
+    fhrCommit.schedule();
   });
+  // release (mouse/touch) or a keyboard step: apply now instead of waiting for the pause
+  fhr.addEventListener("change", () => fhrCommit.flush());
 
   const sel = $("level");
   sel.addEventListener("change", () => {
@@ -229,13 +312,12 @@ function setupControls() {
   });
 
   const op = $("opacity");
-  op.value = String(Math.round(state.opacity * 100));
-  $("opacity-label").textContent = `${op.value}%`;
+  setOpacity(state.opacity);
   op.addEventListener("input", () => {
-    state.opacity = Number(op.value) / 100;
-    $("opacity-label").textContent = `${op.value}%`;
-    overlay?.setOpacity(state.opacity);
+    state.opacityPinned = true; // the user's choice survives layer switches
+    setOpacity(Number(op.value) / 100);
   });
+  op.addEventListener("change", syncUrl);
 
   // Left/right (or down/up) arrows step the forecast hour unless a form control has focus,
   // where the browser's own arrow handling applies.
@@ -264,16 +346,28 @@ async function latestRun(source) {
   return runs.get(source);
 }
 
-// Switch to a layer, keeping the forecast hour (nearest available) and level (if the layer has it).
+let switchToken = 0;
+
+// Switch to a layer.
+//   want.validMs  keep this valid time: the fhr of the new layer's run nearest to it (layer switch)
+//   want.fhr      otherwise (or when a run id is unknown) the nearest available forecast hour
+//   want.level    kept when the new layer offers it, else the layer's default_level
+//   want.switching  a user layer switch: reset the opacity to the layer's alpha unless pinned
 async function applyLayer(layer, want = {}) {
-  state.layer = layer;
+  const token = ++switchToken;
   $("layer").value = layer.name;
+  const run = await latestRun(layer.source);
+  if (token !== switchToken) return; // a newer switch started while the run was loading
+  state.layer = layer;
+  state.run = run ?? "latest"; // explicit run id: all tiles of a session come from one run
 
   // level selector from layer.levels
   const levelRow = $("level-row");
   state.level = null;
   if (layer.levels?.length) {
     const lv = (want.level || "").toUpperCase();
+    // keep the level if offered; from a layer without levels (lv empty) or an unknown level,
+    // use the layer's own default (FL340 for GTG, FL100 for IFI)
     state.level = layer.levels.includes(lv) ? lv : (layer.default_level ?? layer.levels[0]);
     const sel = $("level");
     sel.replaceChildren(
@@ -290,23 +384,35 @@ async function applyLayer(layer, want = {}) {
   }
 
   // forecast-hour slider over layer.fhrs
-  const wantFhr = want.fhr ?? layer.fhrs[0];
-  state.fhrIndex = layer.fhrs.includes(wantFhr) ? layer.fhrs.indexOf(wantFhr) : nearestIndex(layer.fhrs, wantFhr);
+  let index = want.validMs != null ? fhrIndexForValid(layer.fhrs, state.run, want.validMs) : null;
+  if (index === null) {
+    const wantFhr = want.fhr ?? layer.fhrs[0];
+    index = layer.fhrs.includes(wantFhr) ? layer.fhrs.indexOf(wantFhr) : nearestIndex(layer.fhrs, wantFhr);
+  }
+  state.fhrIndex = index;
   const fhr = $("fhr");
   fhr.max = String(layer.fhrs.length - 1);
   fhr.disabled = layer.fhrs.length < 2;
+  const newValid = validMs(state.run, currentFhr());
+  setValidNote(
+    want.validMs != null && newValid !== null && newValid !== want.validMs
+      ? `Nearest to the previous valid time, ${formatValidMs(want.validMs)}`
+      : null,
+  );
+
+  if (want.switching && !state.opacityPinned) setOpacity(layer.alpha ?? DEFAULT_OPACITY);
 
   $("layer-title").textContent = `${layer.title} (${layer.units})`;
-  const run = await latestRun(layer.source);
-  state.run = run ?? "latest"; // explicit run id: all tiles of a session come from one run
-  $("run-info").textContent = run ? `${layer.source.toUpperCase()} run ${formatRun(run)}` : "run info unavailable";
+  $("run-info").textContent = run
+    ? `Source: ${layer.source.toUpperCase()}, latest run ${formatRun(run)}`
+    : "run info unavailable";
 
   updateLabels();
-  syncUrl();
   renderLegend(layer);
   overlay?.setAttribution(attributionFor(layer));
   overlay?.refresh();
-  overlays?.levelChanged();
+  overlays?.levelChanged(); // may enable/disable the FL filter, which syncUrl reads
+  syncUrl();
 }
 
 // Resolve layer / level / fhr from /api/layers, /api/runs/latest and the URL parameters.
@@ -318,7 +424,9 @@ async function initState() {
   let layer = state.layers.find((l) => l.name === wanted);
   if (wanted && !layer) showMessage(`Unknown layer "${wanted}"; showing ${state.layers[0].name}.`);
   layer ??= state.layers[0];
-  state.opacity = layer.alpha ?? DEFAULT_OPACITY;
+  const urlOpacity = parseOpacity(params.get("opacity"));
+  state.opacityPinned = urlOpacity !== null;
+  state.opacity = urlOpacity ?? layer.alpha ?? DEFAULT_OPACITY;
   setupControls();
 
   const wantFhr = params.has("fhr") ? Number(params.get("fhr")) : undefined;
@@ -389,7 +497,7 @@ async function startLeaflet() {
       });
     }
     return L.marker(latlng, {
-      icon: L.icon({ iconUrl: icon, iconSize: [22, 22], iconAnchor: [11, 11], popupAnchor: [0, -10] }),
+      icon: L.icon({ iconUrl: icon, iconSize: [ICON, ICON], iconAnchor: [ICON / 2, ICON / 2], popupAnchor: [0, -ICON / 2] }),
       zIndexOffset: pirepRank(p) * 1000, // severe on top
       keyboard: false,
     });
@@ -475,7 +583,11 @@ async function startGoogle() {
       const icon = pirepIcon(p);
       return icon
         ? {
-            icon: { url: icon, scaledSize: new google.maps.Size(22, 22), anchor: new google.maps.Point(11, 11) },
+            icon: {
+                url: icon,
+                scaledSize: new google.maps.Size(ICON, ICON),
+                anchor: new google.maps.Point(ICON / 2, ICON / 2),
+              },
             zIndex: 10 + pirepRank(p),
           }
         : {
@@ -549,6 +661,7 @@ async function main() {
     showMessage('MAP_PROVIDER is "google" but no MAPS_API_KEY is set in web/config.local.js.');
     return;
   }
+  setupPanel(); // before anything async, so a collapsed panel never flashes open
   await initState();
   if (provider === "leaflet") await startLeaflet();
   else await startGoogle();
@@ -558,6 +671,7 @@ async function main() {
     params: new URLSearchParams(location.search),
     onChange: syncUrl,
   });
+  syncUrl(); // the FL filter state is known now (flfilter= only while it applies)
 }
 
 main().catch((err) => {

@@ -1,6 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
-  <!-- wogm self-made PIREP symbol: icing, light (1 bar). MIT licence. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24">
+  <!-- wogm self-made PIREP symbol: icing, light (1 bar). MIT licence.
+       Stroke colour = the "light" bin colour of the ifi_sev tile legend (wogm/layers.py);
+       dark outline for contrast, no fill so the tile colour shows through. -->
   <title>Icing PIREP: light</title>
-  <circle cx="12" cy="12" r="11" fill="#fff" fill-opacity="0.9" stroke="#2e7d32" stroke-width="1.5"/>
-  <g fill="none" stroke="#2e7d32" stroke-width="2.2" stroke-linecap="round"><path d="M5 8 A7 8 0 0 0 19 8"/><path d="M12 5.5 V17.5"/></g>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 7 A8 8.5 0 0 0 20 7 M12 4 V19" stroke="#1b1b1b" stroke-opacity="0.85" stroke-width="5.2"/>
+    <path d="M4 7 A8 8.5 0 0 0 20 7 M12 4 V19" stroke="#7fb3e8" stroke-width="3"/>
+  </g>
 </svg>
