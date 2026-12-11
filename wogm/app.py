@@ -7,21 +7,30 @@ Hardening (M8a/M8b): single-flight field loads and upstream budgets (503 + Retry
 token buckets for tiles, cold tiles and the AWC endpoints (429 + Retry-After), a background disk
 cache pruner (``wogm.cache``), gzip for text responses of 1000 bytes or more, ``nosniff`` and
 ``Referrer-Policy`` headers on every response, and ``WOGM_DOCS=0`` to hide the API docs.
+
+Embedding (M6): ``GET /tilejson/{layer}.json`` (TileJSON 3.0.0 with absolute tile URLs for the
+resolved run), opt-in CORS via ``WOGM_CORS_ORIGINS`` (GET/HEAD, no credentials, only on
+``/tiles/``, ``/tilejson/`` and ``/api/``), ``WOGM_PUBLIC_URL`` as the base of absolute URLs, and
+``Cache-Control`` on the JSON endpoints.
 """
 
 from __future__ import annotations
 
 import functools
 import logging
+import math
 import re
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 
 import xarray as xr
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -63,6 +72,23 @@ SECURITY_HEADERS = {
 }
 GZIP_MIN_BYTES = 1000  # JSON/JS/CSS/HTML at or above this size are gzipped; PNG tiles never are
 
+# CORS (M6): only the embeddable API paths, read-only methods, and the headers an embedder needs.
+CORS_PATH_PREFIXES = ("/tiles/", "/tilejson/", "/api/")
+CORS_METHODS = ("GET", "HEAD")
+CORS_EXPOSE_HEADERS = ("X-WOGM-Run", "Retry-After")
+CORS_MAX_AGE_S = 600
+# Cache-Control (M6): AWC proxies follow the 5-min upstream cache; layer metadata changes only
+# with a deploy; a "latest" TileJSON names a concrete run, which stays inside the run window
+# (6 DAFS / 4 GFS runs) far longer than 5 min.
+CACHE_AWC = "public, max-age=300"
+CACHE_METADATA = "public, max-age=3600"
+CACHE_TILEJSON_LATEST = "public, max-age=300"
+CACHE_TILEJSON_RUN = "public, max-age=3600"
+TILEJSON_VERSION = "3.0.0"
+NOT_OPERATIONAL = "Not for operational use."
+# Host header check when WOGM_PUBLIC_URL is unset: a DNS name, IPv4 or [IPv6], optional port.
+_HOST_HEADER_RE = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?")
+
 
 def _latest_runs() -> dict[str, str]:
     """Latest run per source as discovered by this process (hint for the cache pruner)."""
@@ -76,6 +102,10 @@ pruner = cache.Pruner(data_dir=lambda: data_dir(), latest=lambda: _latest_runs()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    for line in config.describe(config.settings):  # M6: effective embedding config
+        log.info("%s", line)
+    if config.settings.cors_origins == ("*",):
+        log.warning("WOGM_CORS_ORIGINS='*': any website can embed this server's tiles and API")
     pruner.start()
     try:
         yield
@@ -119,9 +149,48 @@ class SecurityHeadersMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
+class OptInCORSMiddleware:
+    """CORS only when ``WOGM_CORS_ORIGINS`` is set (M6, user decision 4: off by default).
+
+    Settings are read per request (like ``WOGM_DOCS``), so tests and operators toggle them
+    without rebuilding the app. Requests outside :data:`CORS_PATH_PREFIXES` (the front-end,
+    docs, config.js) never get CORS headers. The actual work is done by Starlette's
+    ``CORSMiddleware`` with GET/HEAD, no credentials and only the safelisted request headers;
+    ``*`` is therefore never combined with credentials.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+        self._by_origins: dict[tuple[str, ...], CORSMiddleware] = {}
+
+    def _cors(self, origins: tuple[str, ...]) -> CORSMiddleware:
+        mw = self._by_origins.get(origins)
+        if mw is None:
+            mw = CORSMiddleware(
+                self.app,
+                allow_origins=origins,
+                allow_methods=CORS_METHODS,
+                allow_headers=(),
+                allow_credentials=False,
+                expose_headers=CORS_EXPOSE_HEADERS,
+                max_age=CORS_MAX_AGE_S,
+            )
+            self._by_origins = {origins: mw}  # one config at a time
+        return mw
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        origins = config.settings.cors_origins
+        if scope["type"] != "http" or not origins or not scope["path"].startswith(CORS_PATH_PREFIXES):
+            await self.app(scope, receive, send)
+            return
+        await self._cors(origins)(scope, receive, send)
+
+
 # Starlette's GZipMiddleware skips image/png (and other compressed types) by content type.
 app.add_middleware(GZipMiddleware, minimum_size=GZIP_MIN_BYTES, compresslevel=6)
 app.add_middleware(SecurityHeadersMiddleware)
+# Outermost, so 429/503/404 responses carry CORS headers too (embedders can read Retry-After).
+app.add_middleware(OptInCORSMiddleware)
 
 # Concurrency (M8a): ``_lock`` is a short mutex for the two dicts below and is never held during
 # I/O. Loads are single-flight per key (``_field_locks`` / ``_latest_locks``), so one slow
@@ -305,15 +374,17 @@ def get_field(
 
 
 @app.get("/api/layers")
-def api_layers() -> list[dict]:
+def api_layers(response: Response) -> list[dict]:
+    response.headers["Cache-Control"] = CACHE_METADATA
     return [layer.to_dict() for layer in LAYERS.values()]
 
 
 @app.get("/api/layers/{name}/legend")
-def api_layer_legend(name: str) -> dict:
+def api_layer_legend(name: str, response: Response) -> dict:
     lyr = LAYERS.get(name)
     if lyr is None:
         raise HTTPException(404, f"unknown layer {name!r}")
+    response.headers["Cache-Control"] = CACHE_METADATA
     return legend(lyr)
 
 
@@ -337,6 +408,7 @@ def _awc_call(request: Request, fn, *args) -> dict:
 @app.get("/api/pireps")
 def api_pireps(
     request: Request,
+    response: Response,
     bbox: str | None = Query(
         None, description="minLat,minLon,maxLat,maxLon (AWC order); default CONUS 20,-130,55,-60"
     ),
@@ -353,42 +425,46 @@ def api_pireps(
         level = awc.parse_fl(fl)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return awc.filter_fl(_awc_call(request, awc.pireps, box, age), level)
+    out = awc.filter_fl(_awc_call(request, awc.pireps, box, age), level)
+    response.headers["Cache-Control"] = CACHE_AWC
+    return out
 
 
 @app.get("/api/advisories")
 def api_advisories(
     request: Request,
+    response: Response,
     type: str = Query("sigmet", description="sigmet (US), isigmet (international) or gairmet (CONUS)"),
 ) -> dict:
     """SIGMET / international SIGMET / G-AIRMET polygons from the AWC Data API as GeoJSON (cached 5 min)."""
-    return _awc_call(request, awc.advisories, type)
+    out = _awc_call(request, awc.advisories, type)
+    response.headers["Cache-Control"] = CACHE_AWC
+    return out
 
 
-@app.get(
-    "/tiles/{layer}/{run}/{fhr}/{z}/{x}/{y}.png",
-    responses={200: {"content": {"image/png": {}}}, 400: {}, 404: {}},
-    response_class=Response,
-)
-def tile(
-    request: Request,
-    layer: str,
-    run: str,
-    fhr: int,
-    z: int,
-    x: int,
-    y: int,
-    level: str | None = Query(None, description="Flight level such as FL340 (only for layers with levels)"),
-) -> Response:
-    client = client_id(request)
-    limits.CLIENTS.tiles.take(client)  # M8b: every tile request counts (-> 429 over the limit)
+@dataclass(frozen=True)
+class TileTarget:
+    """A validated layer/run/fhr/level combination (shared by /tiles and /tilejson)."""
+
+    layer: Layer
+    source: Source
+    run: str  # resolved 10-digit run id
+    fhr: int
+    level: str | None  # None for surface layers
+    latest: bool  # requested as "latest"
+
+
+def _check_layer_run(layer: str, run: str, unknown_layer_status: int) -> Layer:
     lyr = LAYERS.get(layer)
     if lyr is None:
-        raise HTTPException(400, f"unknown layer {layer!r}")
+        raise HTTPException(unknown_layer_status, f"unknown layer {layer!r}")
     if run != "latest" and not re.fullmatch(r"\d{10}", run):
         raise HTTPException(400, "run must be 'latest' or YYYYMMDDHH")
-    if not (0 <= z <= MAX_ZOOM) or not (0 <= x < (1 << z)) or not (0 <= y < (1 << z)):
-        raise HTTPException(404, "tile out of range")
+    return lyr
+
+
+def resolve_target(lyr: Layer, run: str, fhr: int, level: str | None) -> TileTarget:
+    """Validate fhr/level, resolve ``latest`` and enforce the M8a run window (400/404 otherwise)."""
     if fhr not in lyr.fhrs:
         raise HTTPException(404, f"forecast hour {fhr} not available for {lyr.name}")
     if level is not None:
@@ -418,6 +494,136 @@ def tile(
             f"run {rid} outside the served window "
             f"({len(window)} newest {src.title} runs: {window[-1]}..{latest})",
         )
+    return TileTarget(lyr, src, rid, fhr, level, run == "latest")
+
+
+def public_base_url(request: Request) -> str:
+    """Base for absolute URLs in API documents, without a trailing slash.
+
+    ``WOGM_PUBLIC_URL`` wins when set (the Host header is then never used). Otherwise the
+    request's scheme, Host header and root path, with the Host header checked to be a plain
+    host name / IP and port (400 otherwise), so no odd header ends up in a URL.
+    """
+    if config.settings.public_url:
+        return config.settings.public_url
+    host = request.headers.get("host", "")
+    m = _HOST_HEADER_RE.fullmatch(host)
+    if m is None or (m.group(2) is not None and not (0 < int(m.group(2)) <= 65535)):
+        raise HTTPException(400, "invalid Host header (set WOGM_PUBLIC_URL to fix the public base URL)")
+    name = m.group(1)
+    if not name.startswith("[") and not config.valid_host(name):
+        raise HTTPException(400, "invalid Host header (set WOGM_PUBLIC_URL to fix the public base URL)")
+    scheme = request.url.scheme if request.url.scheme in ("http", "https") else "http"
+    root = str(request.scope.get("root_path", "")).rstrip("/")
+    if root and not re.fullmatch(r"(/[A-Za-z0-9._~-]+)+", root):
+        root = ""
+    return f"{scheme}://{host.lower()}{root}"
+
+
+def layer_bounds(lyr: Layer) -> list[float]:
+    """TileJSON ``bounds`` [west, south, east, north]: the envelope of a projected grid's outer
+    ring (rounded outwards to 1e-4 deg) or the Web Mercator world for global layers. TileJSON
+    3.0.0 bounds must not wrap the antimeridian; a grid that crosses it gets the full lon range."""
+    world = [-180.0, -85.0511, 180.0, 85.0511]
+    grid_id = layer_grid(lyr)
+    if grid_id is None:
+        return world
+    lon, lat = grids.grid_border_lonlat(grid_id)
+    west, east = float(lon.min()), float(lon.max())
+    if east - west > 180.0:  # ring crosses the antimeridian (e.g. Alaska)
+        west, east = -180.0, 180.0
+
+    def down(v: float) -> float:
+        return math.floor(v * 1e4) / 1e4
+
+    def up(v: float) -> float:
+        return math.ceil(v * 1e4) / 1e4
+
+    return [
+        max(-180.0, down(west)),
+        max(-85.0511, down(float(lat.min()))),
+        min(180.0, up(east)),
+        min(85.0511, up(float(lat.max()))),
+    ]
+
+
+def tilejson_doc(t: TileTarget, base: str) -> dict:
+    """TileJSON 3.0.0 document (https://github.com/mapbox/tilejson-spec/tree/master/3.0.0)."""
+    lyr = t.layer
+    valid = (t.source.validate_run(t.run) + timedelta(hours=t.fhr)).strftime("%Y-%m-%dT%H:%MZ")
+    query = f"?level={t.level}" if t.level else ""
+    tiles = f"{base}/tiles/{lyr.name}/{t.run}/{t.fhr}/{{z}}/{{x}}/{{y}}.png{query}"
+    at = f" at {t.level}" if t.level else ""
+    bounds = layer_bounds(lyr)
+    doc: dict = {
+        "tilejson": TILEJSON_VERSION,
+        "name": f"{lyr.title}{at}, +{t.fhr} h",
+        "description": (
+            f"{lyr.title}{at} ({lyr.units}), {t.source.title} run {t.run} +{t.fhr} h, "
+            f"valid {valid}. {NOT_OPERATIONAL}"
+        ),
+        "attribution": f"{lyr.attribution} via wogm. {NOT_OPERATIONAL}",
+        "tiles": [tiles],
+        "minzoom": 0,
+        "maxzoom": MAX_ZOOM,
+        "bounds": bounds,
+        "scheme": "xyz",
+        "format": "png",
+        "wogm:layer": lyr.name,
+        "wogm:run": t.run,
+        "wogm:fhr": t.fhr,
+        "wogm:level": t.level,
+        "wogm:valid": valid,
+        "wogm:units": lyr.units,
+        "wogm:legend": f"{base}/api/layers/{lyr.name}/legend",
+    }
+    if bounds[2] - bounds[0] < 360.0:  # regional: centre of the domain at zoom 3
+        doc["center"] = [round((bounds[0] + bounds[2]) / 2, 4), round((bounds[1] + bounds[3]) / 2, 4), 3]
+    return doc
+
+
+@app.get("/tilejson/{layer}.json")
+def tilejson(
+    request: Request,
+    layer: str,
+    response: Response,
+    level: str | None = Query(None, description="Flight level such as FL340 (default: the layer's default)"),
+    fhr: int | None = Query(None, description="Forecast hour (default: the layer's first)"),
+    run: str = Query("latest", description="'latest' or YYYYMMDDHH inside the served window"),
+) -> dict:
+    """TileJSON 3.0.0 for one layer/level/forecast hour; ``tiles`` names the resolved run, so all
+    tiles of a map come from one run even when a newer one appears meanwhile."""
+    limits.CLIENTS.tiles.take(client_id(request))  # same per-client bucket as /tiles (M8b)
+    lyr = _check_layer_run(layer, run, unknown_layer_status=404)
+    target = resolve_target(lyr, run, lyr.fhrs[0] if fhr is None else fhr, level)
+    doc = tilejson_doc(target, public_base_url(request))
+    response.headers["Cache-Control"] = CACHE_TILEJSON_LATEST if target.latest else CACHE_TILEJSON_RUN
+    response.headers["X-WOGM-Run"] = target.run
+    return doc
+
+
+@app.get(
+    "/tiles/{layer}/{run}/{fhr}/{z}/{x}/{y}.png",
+    responses={200: {"content": {"image/png": {}}}, 400: {}, 404: {}},
+    response_class=Response,
+)
+def tile(
+    request: Request,
+    layer: str,
+    run: str,
+    fhr: int,
+    z: int,
+    x: int,
+    y: int,
+    level: str | None = Query(None, description="Flight level such as FL340 (only for layers with levels)"),
+) -> Response:
+    client = client_id(request)
+    limits.CLIENTS.tiles.take(client)  # M8b: every tile request counts (-> 429 over the limit)
+    lyr = _check_layer_run(layer, run, unknown_layer_status=400)
+    if not (0 <= z <= MAX_ZOOM) or not (0 <= x < (1 << z)) or not (0 <= y < (1 << z)):
+        raise HTTPException(404, "tile out of range")
+    target = resolve_target(lyr, run, fhr, level)
+    rid, level = target.run, target.level
 
     level_dir = level or SURFACE_DIR
     tile_dir = data_dir() / "tiles" / lyr.cache_name() / rid / str(fhr) / level_dir

@@ -106,6 +106,7 @@ Conventions: Python 3.12 via `uv`; downloads only under the git-ignored `data/` 
 | M5c — PIREP window splitting, GTG east-edge mask | DONE ("> 400" UNVERIFIED in quiet hours) | `157e9a1` (docs `139d6e6`) |
 | M8a — Single-flight downloads, bounded upstream traffic | DONE | `0764e34` |
 | M8b — Disk-cache cap, per-client rate limits, gzip, basic headers | DONE (tile defaults 600 burst / 1200 per min by user decision; CI green run 48875730752) | `2813222` |
+| M6 — Embeddable tile API (TileJSON, opt-in CORS, examples) | DONE (cross-origin proof in headless Chrome) | uncommitted |
 
 Details live in `harness/WORKLOG.md`. Retired numbers: M6-old (merged into M5). The old M7 global GFS diagnostic is replaced by the new M7 below (decision 3).
 
@@ -174,13 +175,14 @@ Details live in `harness/WORKLOG.md`. Retired numbers: M6-old (merged into M5). 
 - Out of scope: auth, TLS, CSP for the Google/unpkg scripts (later, with hosting), Redis.
 
 ### M6 — Embeddable tile API for developers
+- Status: **DONE** (2026-12-11, uncommitted on `reactivate/M6`; 315 tests). All criteria PASS; see WORKLOG M6.
 - Goal: a developer can embed `gtg_edr`/`ifi_*` tiles and the GeoJSON overlays from another origin in MapLibre GL, OpenLayers or Leaflet, using documented URL templates and TileJSON.
 - Tasks:
-  - [ ] `wogm/config.py` + `wogm/app.py`: `WOGM_CORS_ORIGINS` (empty = no CORS headers, the default per decision 4; a comma list or `*`). Use `CORSMiddleware` with `allow_methods=["GET"]`, no credentials, and expose `X-WOGM-Run` and `Retry-After`.
-  - [ ] `wogm/app.py`: `Cache-Control: public, max-age=300` on `/api/pireps` and `/api/advisories`; `max-age=3600` on `/api/layers` and the legends.
-  - [ ] `wogm/app.py`: `GET /tilejson/{layer}.json?level=&fhr=&run=latest` returns a TileJSON 3.0.0 document: `tilejson: "3.0.0"`, `name`, `description`, `attribution` (NOAA/NWS DAFS or GFS + "Not for operational use"), `tiles` (an absolute URL built from the request base URL with the **resolved** run id and level/fhr), `minzoom 0`, `maxzoom 7`, `bounds` (DAFS CONUS bbox from the grid corners; GFS `[-180,-85.0511,180,85.0511]`), `scheme: "xyz"`, and the extension fields `wogm:run`, `wogm:valid`, `wogm:legend` (the legend URL). Return 404 for unknown layers, levels and fhrs (reuse the tile validation).
-  - [ ] Create `web/examples/maplibre.html` (MapLibre GL 6.22.0 from a CDN with SRI; raster source from the TileJSON URL; a GeoJSON source from `/api/advisories?type=sigmet`), `web/examples/openlayers.html` (ol 10.11.0, XYZ source + GeoJSON vector layer) and `web/examples/leaflet.html`. Each reads the API base from `?api=http://127.0.0.1:8000`.
-  - [ ] Tests: `tests/test_app.py`: CORS absent by default; with `WOGM_CORS_ORIGINS=http://127.0.0.1:8002` an `Origin` request gets `access-control-allow-origin` on `/tiles`, `/tilejson`, `/api/pireps`; the TileJSON has the required keys, `tiles[0]` contains the resolved 10-digit run and `level=FL340`, the bounds for DAFS lie within the CONUS corners; 404 cases.
+  - [x] `wogm/config.py` + `wogm/app.py`: `WOGM_CORS_ORIGINS` (empty = no CORS headers, the default per decision 4; a comma list or `*`). Use `CORSMiddleware` with `allow_methods=["GET"]`, no credentials, and expose `X-WOGM-Run` and `Retry-After`.
+  - [x] `wogm/app.py`: `Cache-Control: public, max-age=300` on `/api/pireps` and `/api/advisories`; `max-age=3600` on `/api/layers` and the legends.
+  - [x] `wogm/app.py`: `GET /tilejson/{layer}.json?level=&fhr=&run=latest` returns a TileJSON 3.0.0 document: `tilejson: "3.0.0"`, `name`, `description`, `attribution` (NOAA/NWS DAFS or GFS + "Not for operational use"), `tiles` (an absolute URL built from the request base URL with the **resolved** run id and level/fhr), `minzoom 0`, `maxzoom 7`, `bounds` (DAFS CONUS bbox from the grid corners; GFS `[-180,-85.0511,180,85.0511]`), `scheme: "xyz"`, and the extension fields `wogm:run`, `wogm:valid`, `wogm:legend` (the legend URL). Return 404 for unknown layers, levels and fhrs (reuse the tile validation).
+  - [x] Create `web/examples/maplibre.html` (MapLibre GL 6.22.0 from a CDN with SRI; raster source from the TileJSON URL; a GeoJSON source from `/api/advisories?type=sigmet`), `web/examples/openlayers.html` (ol 10.11.0, XYZ source + GeoJSON vector layer) and `web/examples/leaflet.html`. Each reads the API base from `?api=http://127.0.0.1:8000`.
+  - [x] Tests: `tests/test_app.py`: CORS absent by default; with `WOGM_CORS_ORIGINS=http://127.0.0.1:8002` an `Origin` request gets `access-control-allow-origin` on `/tiles`, `/tilejson`, `/api/pireps`; the TileJSON has the required keys, `tiles[0]` contains the resolved 10-digit run and `level=FL340`, the bounds for DAFS lie within the CONUS corners; 404 cases.
 - Acceptance criteria:
   - `curl -s "http://127.0.0.1:8000/tilejson/gtg_edr.json?level=FL340&fhr=1"` returns JSON with `"tilejson":"3.0.0"` and one `tiles` URL. `curl -s -o /dev/null -w "%{http_code}\n"` on that URL (with `{z}/{x}/{y}` → `4/3/5`) prints `200`.
   - Start the API with `WOGM_CORS_ORIGINS=http://127.0.0.1:8002`, plus `uv run python -m http.server 8002 -d web/examples`. Take a headless Chrome screenshot of `http://127.0.0.1:8002/maplibre.html?api=http://127.0.0.1:8000` into `data/m6_maplibre.png`: GTG FL340 tiles and SIGMET polygons are visible, and there are no CORS errors in the console (CDP). Do the same for `openlayers.html` (`data/m6_ol.png`). Otherwise mark UNVERIFIED.
@@ -253,5 +255,5 @@ Details live in `harness/WORKLOG.md`. Retired numbers: M6-old (merged into M5). 
 - ~~Whether AWC `pirep` accepts fractional `age`~~: verified in M5c (2026-12-11), `age=0.5` with `date` works and is in use. The exact PIREP history depth (≥ 9 days and < 30 days observed; 204 for 2026-11-10).
 - The time span of `aircraftreports.cache.csv.gz`.
 - Whether the DAFS GTG eastern-edge band is persistent: it was seen by the evaluator in 2 runs/levels and is absent in the one GTG-N field checked.
-- MapLibre's CORS behaviour for raster tiles (to be shown in M6), Google Maps mode, and the CI run.
+- ~~MapLibre's CORS behaviour for raster tiles~~: shown in M6 (WebGL raster tiles fail without CORS; Leaflet/OpenLayers `<img>` tiles do not). Google Maps mode, and the CI run.
 - Jetcalm's exact verification method (the M7 spike reads it).

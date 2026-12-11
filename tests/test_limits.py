@@ -388,3 +388,69 @@ def test_reset_builds_client_limits_from_settings():
     c = limits.CLIENTS
     assert (c.tiles.burst, c.cold.burst, c.api.burst) == (3, 2, 4)
     assert c.tiles.clock is clock
+
+
+# ---------------------------------------------------------------- M6: CORS origins, public URL
+
+
+def test_cors_origins_default_off_and_parsing():
+    assert config.Settings().cors_origins == ()
+    assert config.from_env({}).cors_origins == ()
+    assert config.from_env({"WOGM_CORS_ORIGINS": " "}).cors_origins == ()
+    assert config.parse_cors_origins("http://127.0.0.1:8002") == ("http://127.0.0.1:8002",)
+    assert config.parse_cors_origins(
+        "https://A.Example.org:443/ , http://[::1]:8002,https://a.example.org"
+    ) == (
+        "https://a.example.org",
+        "http://[::1]:8002",
+    )
+    assert config.parse_cors_origins("*") == ("*",)
+    assert config.parse_cors_origins("http://example.org:80") == ("http://example.org",)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "*,http://a.org",
+        "http://a.org,*",
+        "http://a.org/path",
+        "ftp://a.org",
+        "a.org",
+        "null",
+        "http://a.org?x=1",
+        "http://a.org#f",
+        "http://u:p@a.org",
+        "http://*.a.org",
+        "http://a_b.org",
+        "http://a.org:99999",
+        "http://a.org:0",
+        "http://",
+        "http://a.org, javascript:alert(1)",
+    ],
+)
+def test_cors_origins_reject_garbage(raw):
+    with pytest.raises(ValueError, match="WOGM_CORS_ORIGINS"):
+        config.from_env({"WOGM_CORS_ORIGINS": raw})
+
+
+def test_public_url_parsing():
+    assert config.from_env({}).public_url == ""
+    assert config.parse_public_url("https://wx.example.org/") == "https://wx.example.org"
+    assert config.parse_public_url("HTTPS://Example.org:443/wogm/") == "https://example.org/wogm"
+    assert config.parse_public_url("http://127.0.0.1:8000") == "http://127.0.0.1:8000"
+    for raw in (
+        "wx.example.org",
+        "https://ex.org/a b",
+        "https://ex.org/?q",
+        "javascript:alert(1)",
+        "https://u@ex.org",
+    ):
+        with pytest.raises(ValueError, match="WOGM_PUBLIC_URL"):
+            config.from_env({"WOGM_PUBLIC_URL": raw})
+
+
+def test_describe_embedding_settings():
+    off = config.describe(config.Settings())
+    assert off[0].startswith("CORS off") and "Host header" in off[1]
+    star = config.describe(config.from_env({"WOGM_CORS_ORIGINS": "*"}))
+    assert "any origin" in star[0] and "no credentials" in star[0]

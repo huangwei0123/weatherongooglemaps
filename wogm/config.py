@@ -9,15 +9,20 @@ Tests override settings by monkeypatching ``wogm.config.settings`` with
 ``config.settings.<name>`` at call time instead of importing the object.
 
 M8b adds the disk-cache caps, the per-client rate limits, ``WOGM_TRUST_PROXY`` and ``WOGM_DOCS``.
+M6 adds ``WOGM_CORS_ORIGINS`` (opt-in CORS, off by default) and ``WOGM_PUBLIC_URL`` (base of the
+absolute tile URLs in TileJSON documents).
 
 ``WOGM_DATA_DIR`` stays in ``wogm.gfs`` (it is needed before any other module loads).
 """
 
 from __future__ import annotations
 
+import ipaddress
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 
 @dataclass(frozen=True)
@@ -57,6 +62,14 @@ class Settings:
     trust_proxy: int = 0
     # Serve /docs, /redoc and /openapi.json (WOGM_DOCS=0 hides them, e.g. on public hosts).
     docs: bool = True
+    # Cross-origin embedding (M6, user decision 4: off by default). Empty = no CORS headers at all.
+    # Otherwise a tuple of exact origins ("https://maps.example.org") or ("*",) for any site.
+    # Applies to GET/HEAD on /tiles/, /tilejson/ and /api/ only; credentials are never allowed.
+    cors_origins: tuple[str, ...] = ()
+    # Public base URL of this server ("https://wx.example.org" or "https://example.org/wogm").
+    # When set, TileJSON tile URLs are built from it and the request's Host header is ignored.
+    # Empty: built from the request (scheme + validated Host header + root path).
+    public_url: str = ""
 
     def keep_runs(self, source: str) -> int:
         """Run-window length for a source name (``gfs``, ``dafs``, ``gtgn``)."""
@@ -94,6 +107,91 @@ def env_bool(env: Mapping[str, str], name: str, default: bool) -> bool:
     raise ValueError(f"{name} must be 0 or 1, got {raw!r}")
 
 
+_HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_HOSTNAME_RE = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*")
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def valid_host(host: str) -> bool:
+    """True for a DNS name (letters, digits, hyphens, dots), an IPv4 address or an IPv6 address."""
+    if not host or len(host) > 253 or "%" in host:  # no IPv6 zone ids
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return bool(_HOSTNAME_RE.fullmatch(host.lower()))
+
+
+def _split_http_url(name: str, raw: str, allow_path: bool) -> tuple[str, str, int | None, str]:
+    """(scheme, host, port, path) of an http(s) URL, or ValueError naming the env var."""
+    try:
+        u = urlsplit(raw)
+        port = u.port
+    except ValueError as exc:
+        raise ValueError(f"{name}: invalid URL {raw!r}: {exc}") from None
+    scheme = u.scheme.lower()
+    if scheme not in _DEFAULT_PORTS:
+        raise ValueError(f"{name}: {raw!r} must start with http:// or https://")
+    if u.username is not None or u.password is not None or "@" in u.netloc:
+        raise ValueError(f"{name}: {raw!r} must not contain user info")
+    if u.query or u.fragment or "?" in raw or "#" in raw:
+        raise ValueError(f"{name}: {raw!r} must not contain a query or fragment")
+    host = (u.hostname or "").lower()
+    if not valid_host(host):
+        raise ValueError(f"{name}: {raw!r} has no valid host name")
+    if port == 0:
+        raise ValueError(f"{name}: port 0 in {raw!r}")
+    path = u.path.rstrip("/")
+    if path and not allow_path:
+        raise ValueError(f"{name}: an origin has no path, got {raw!r} (use scheme://host[:port])")
+    if path and not re.fullmatch(r"(/[A-Za-z0-9._~!$&'()*+,;=:@%-]+)+", path):
+        raise ValueError(f"{name}: invalid path in {raw!r}")
+    if port == _DEFAULT_PORTS[scheme]:
+        port = None  # browsers send origins without the default port
+    return scheme, host, port, path
+
+
+def _join_netloc(host: str, port: int | None) -> str:
+    h = f"[{host}]" if ":" in host else host  # IPv6 literal
+    return h if port is None else f"{h}:{port}"
+
+
+def parse_cors_origins(raw: str, name: str = "WOGM_CORS_ORIGINS") -> tuple[str, ...]:
+    """Comma list of exact origins, or ``*``; empty -> ``()`` (CORS off). Invalid -> ValueError.
+
+    Each origin is normalised the way browsers send the ``Origin`` header: lower-case scheme and
+    host, no default port, no trailing slash. Paths, queries, wildcards inside host names and
+    ``*`` mixed with other origins are refused.
+    """
+    items = [item.strip() for item in raw.split(",")]
+    items = [item for item in items if item]
+    if not items:
+        return ()
+    if "*" in items:
+        if len(items) > 1:
+            raise ValueError(f"{name}: '*' cannot be combined with other origins, got {raw!r}")
+        return ("*",)
+    out: list[str] = []
+    for item in items:
+        if "*" in item:
+            raise ValueError(f"{name}: wildcards inside an origin are not supported, got {item!r}")
+        scheme, host, port, _ = _split_http_url(name, item, allow_path=False)
+        origin = f"{scheme}://{_join_netloc(host, port)}"
+        if origin not in out:
+            out.append(origin)
+    return tuple(out)
+
+
+def parse_public_url(raw: str, name: str = "WOGM_PUBLIC_URL") -> str:
+    """``scheme://host[:port][/prefix]`` without a trailing slash; empty -> ``""``. Invalid -> ValueError."""
+    raw = raw.strip()
+    if not raw:
+        return ""
+    scheme, host, port, path = _split_http_url(name, raw, allow_path=True)
+    return f"{scheme}://{_join_netloc(host, port)}{path}"
+
+
 def from_env(env: Mapping[str, str] | None = None) -> Settings:
     """Build settings from ``env`` (default: ``os.environ``)."""
     e = os.environ if env is None else env
@@ -116,7 +214,27 @@ def from_env(env: Mapping[str, str] | None = None) -> Settings:
         api_rate_per_min=env_int(e, "WOGM_API_RATE_PER_MIN", d.api_rate_per_min, 1, 1_000_000),
         trust_proxy=env_int(e, "WOGM_TRUST_PROXY", d.trust_proxy, 0, 5),
         docs=env_bool(e, "WOGM_DOCS", d.docs),
+        cors_origins=parse_cors_origins(e.get("WOGM_CORS_ORIGINS", "")),
+        public_url=parse_public_url(e.get("WOGM_PUBLIC_URL", "")),
     )
+
+
+def describe(s: Settings) -> list[str]:
+    """Human-readable lines about the embedding settings, logged at startup (M6)."""
+    if not s.cors_origins:
+        cors = "CORS off (WOGM_CORS_ORIGINS empty): only same-origin pages can read the API"
+    elif s.cors_origins == ("*",):
+        cors = "CORS on for any origin ('*', GET/HEAD, no credentials) on /tiles, /tilejson, /api"
+    else:
+        origins = ", ".join(s.cors_origins)
+        cors = f"CORS on for {origins} (GET/HEAD, no credentials) on /tiles, /tilejson, /api"
+    if s.public_url:
+        base = f"TileJSON tile URLs use WOGM_PUBLIC_URL={s.public_url} (request Host header ignored)"
+    else:
+        base = (
+            "TileJSON tile URLs use the request's scheme and Host header (set WOGM_PUBLIC_URL behind a proxy)"
+        )
+    return [cors, base]
 
 
 settings: Settings = from_env()

@@ -326,7 +326,7 @@ _border_lock = threading.Lock()
 _borders: dict[str, tuple[np.ndarray, np.ndarray]] = {}
 
 
-def _grid_border_lonlat(grid_id: str) -> tuple[np.ndarray, np.ndarray]:
+def grid_border_lonlat(grid_id: str) -> tuple[np.ndarray, np.ndarray]:
     """Lon (-180..180) / lat of every grid point on the outer ring of a known grid (cached)."""
     with _border_lock:
         hit = _borders.get(grid_id)
@@ -370,7 +370,7 @@ def tile_intersects_grid(grid: str | Mapping[str, Any] | None, z: int, x: int, y
     if grid_id is None:
         return True  # unknown grid: never skip
     west, south, east, north = _tile_bounds(z, x, y)
-    lon, lat = _grid_border_lonlat(grid_id)
+    lon, lat = grid_border_lonlat(grid_id)
     if np.any((lon >= west) & (lon <= east) & (lat >= south) & (lat <= north)):
         return True
     g = projected_grid(KNOWN_GRIDS[grid_id])

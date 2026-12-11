@@ -514,3 +514,238 @@ def test_new_cache_files_are_counted_for_the_pruner(client, monkeypatch):
     monkeypatch.setattr(app_module, "pruner", p)
     client.get("/tiles/t2m/latest/0/1/0/0.png")  # one field load + one tile written
     assert p._new_files == 2 and p._wake.is_set()
+
+
+# ---------------------------------------------------------------- M6: TileJSON, CORS, Cache-Control
+
+ORIGIN = "http://127.0.0.1:8002"
+CORS_URLS = (
+    "/tiles/t2m/latest/0/0/0/0.png",
+    "/tilejson/gtg_edr.json?level=FL340&fhr=1",
+    "/api/pireps",
+    "/api/advisories?type=sigmet",
+    "/api/layers",
+)
+
+
+def _cors_settings(monkeypatch, origins: str, **extra: str) -> None:
+    env = {"WOGM_CORS_ORIGINS": origins, **extra}
+    monkeypatch.setattr(app_module.config, "settings", app_module.config.from_env(env))
+
+
+def test_cors_absent_by_default(client, fake_awc):
+    for url in CORS_URLS:
+        r = client.get(url, headers={"Origin": ORIGIN})
+        assert r.status_code == 200, url
+        assert "access-control-allow-origin" not in r.headers, url
+    pre = client.options(
+        "/tiles/t2m/latest/0/0/0/0.png", headers={"Origin": ORIGIN, "Access-Control-Request-Method": "GET"}
+    )
+    assert "access-control-allow-origin" not in pre.headers
+
+
+def test_cors_opt_in_for_listed_origin(client, fake_awc, monkeypatch):
+    _cors_settings(monkeypatch, ORIGIN)
+    for url in CORS_URLS:
+        r = client.get(url, headers={"Origin": ORIGIN})
+        assert r.status_code == 200, url
+        assert r.headers["access-control-allow-origin"] == ORIGIN, url
+        assert "access-control-allow-credentials" not in r.headers, url
+        assert r.headers["access-control-expose-headers"] == "X-WOGM-Run, Retry-After", url
+        assert "Origin" in r.headers["vary"], url
+    # another origin gets no allow-origin header (the browser blocks it)
+    r = client.get("/api/pireps", headers={"Origin": "http://evil.example"})
+    assert "access-control-allow-origin" not in r.headers
+    # the front-end, static files and docs never get CORS headers
+    for url in ("/", "/main.js", "/config.js", "/docs"):
+        assert "access-control-allow-origin" not in client.get(url, headers={"Origin": ORIGIN}).headers, url
+
+
+def test_cors_preflight_get_only(client, monkeypatch):
+    _cors_settings(monkeypatch, ORIGIN)
+    url = "/tilejson/gtg_edr.json"
+    ok = client.options(url, headers={"Origin": ORIGIN, "Access-Control-Request-Method": "GET"})
+    assert ok.status_code == 200
+    assert ok.headers["access-control-allow-origin"] == ORIGIN
+    assert ok.headers["access-control-allow-methods"] == "GET, HEAD"
+    assert "access-control-allow-credentials" not in ok.headers
+    bad = client.options(url, headers={"Origin": ORIGIN, "Access-Control-Request-Method": "POST"})
+    assert bad.status_code == 400
+    hdr = client.options(
+        url,
+        headers={
+            "Origin": ORIGIN,
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "Authorization",
+        },
+    )
+    assert hdr.status_code == 400  # no custom request headers (and so no credentials)
+
+
+def test_cors_star_without_credentials(client, monkeypatch):
+    _cors_settings(monkeypatch, "*")
+    r = client.get("/tiles/t2m/latest/0/0/0/0.png", headers={"Origin": "https://anywhere.example"})
+    assert r.headers["access-control-allow-origin"] == "*"
+    assert "access-control-allow-credentials" not in r.headers
+    # cookies sent by a browser do not change the answer into a credentialed one
+    r = client.get(
+        "/tilejson/t2m.json", headers={"Origin": "https://anywhere.example", "Cookie": "session=1"}
+    )
+    assert r.headers["access-control-allow-origin"] == "*"
+    assert "access-control-allow-credentials" not in r.headers
+
+
+def test_cors_headers_on_errors_and_429(client, monkeypatch):
+    _cors_settings(monkeypatch, ORIGIN)
+    r = client.get("/tilejson/nope.json", headers={"Origin": ORIGIN})
+    assert r.status_code == 404 and r.headers["access-control-allow-origin"] == ORIGIN
+    app_module.limits.reset(app_module.config.Settings(tile_burst=1), clock=FakeClock())
+    client.get("/tiles/t2m/latest/0/0/0/0.png")
+    r = client.get("/tiles/t2m/latest/0/0/0/0.png", headers={"Origin": ORIGIN})
+    assert r.status_code == 429
+    assert r.headers["access-control-allow-origin"] == ORIGIN  # so embedders can read Retry-After
+    assert "Retry-After" in r.headers["access-control-expose-headers"]
+
+
+def test_cache_control_on_json_endpoints(client, fake_awc):
+    assert client.get("/api/pireps").headers["cache-control"] == "public, max-age=300"
+    assert client.get("/api/advisories?type=sigmet").headers["cache-control"] == "public, max-age=300"
+    assert client.get("/api/layers").headers["cache-control"] == "public, max-age=3600"
+    assert client.get("/api/layers/gtg_edr/legend").headers["cache-control"] == "public, max-age=3600"
+    assert "cache-control" not in client.get("/api/layers/nope/legend").headers  # errors not cached
+    assert "cache-control" not in client.get("/api/pireps?bbox=bogus").headers
+
+
+def test_tilejson_document(client):
+    r = client.get("/tilejson/gtg_edr.json?level=FL340&fhr=1")
+    assert r.status_code == 200
+    doc = r.json()
+    for key in ("tilejson", "name", "description", "attribution", "tiles", "minzoom", "maxzoom", "bounds"):
+        assert key in doc, key
+    assert doc["tilejson"] == "3.0.0" and doc["scheme"] == "xyz"
+    assert doc["minzoom"] == 0 and doc["maxzoom"] == 7
+    assert len(doc["tiles"]) == 1
+    tiles = doc["tiles"][0]
+    assert tiles == "http://testserver/tiles/gtg_edr/2026120918/1/{z}/{x}/{y}.png?level=FL340"
+    assert re.search(r"/\d{10}/", tiles) and "level=FL340" in tiles
+    assert doc["wogm:run"] == "2026120918" and doc["wogm:fhr"] == 1 and doc["wogm:level"] == "FL340"
+    assert doc["wogm:valid"] == "2026-12-09T19:00Z"
+    assert doc["wogm:legend"] == "http://testserver/api/layers/gtg_edr/legend"
+    assert "Not for operational use" in doc["attribution"] and "NOAA/NWS DAFS" in doc["attribution"]
+    assert "<" not in doc["attribution"]  # plain text (TileJSON: clients may render it as HTML)
+    assert r.headers["cache-control"] == "public, max-age=300" and r.headers["x-wogm-run"] == "2026120918"
+    # TileJSON 3.0.0: center inside bounds, zoom inside minzoom..maxzoom
+    w, s, e, n = doc["bounds"]
+    lon, lat, zoom = doc["center"]
+    assert w <= lon <= e and s <= lat <= n and 0 <= zoom <= 7
+    # the tile URL from the document works
+    url = tiles.replace("http://testserver", "").replace("{z}/{x}/{y}", "4/3/5")
+    assert client.get(url).status_code == 200
+
+
+def test_tilejson_dafs_bounds_cover_the_conus_grid():
+    from pyproj import Proj
+
+    from tests.conftest import CONUS_ATTRS
+
+    w, s, e, n = app_module.layer_bounds(app_module.LAYERS["gtg_edr"])
+    p = Proj(proj="lcc", lat_1=38.5, lat_2=38.5, lat_0=38.5, lon_0=-97.5, R=6371229.0)
+    x0, y0 = p(CONUS_ATTRS["GRIB_longitudeOfFirstGridPointInDegrees"] - 360.0, 21.138123)
+    nx, ny = CONUS_ATTRS["GRIB_Nx"], CONUS_ATTRS["GRIB_Ny"]
+    corners = [p(x0 + i * 3000.0, y0 + j * 3000.0, inverse=True) for i in (0, nx - 1) for j in (0, ny - 1)]
+    for lon, lat in corners:  # every grid corner lies inside the bounds
+        assert w <= lon <= e and s <= lat <= n, (lon, lat)
+    # ... and the bounds are the tight envelope of the CONUS grid, not the world
+    assert -135 < w < -133 and 21 < s < 21.2 and -61.5 < e < -60.5 and 52 < n < 53
+    assert w < e  # TileJSON bounds must not wrap the antimeridian
+    assert app_module.layer_bounds(app_module.LAYERS["t2m"]) == [-180.0, -85.0511, 180.0, 85.0511]
+
+
+def test_tilejson_defaults_and_surface_layer(client):
+    doc = client.get("/tilejson/gtg_edr.json").json()  # default level FL340, first fhr (f000)
+    assert doc["tiles"][0].endswith("/tiles/gtg_edr/2026120918/0/{z}/{x}/{y}.png?level=FL340")
+    t2m = client.get("/tilejson/t2m.json?fhr=3").json()
+    assert t2m["tiles"][0] == "http://testserver/tiles/t2m/2026120918/3/{z}/{x}/{y}.png"
+    assert t2m["wogm:level"] is None and "center" not in t2m
+    assert t2m["bounds"] == [-180.0, -85.0511, 180.0, 85.0511]
+    explicit = client.get("/tilejson/gtg_edr.json?run=2026120917&fhr=2")
+    assert explicit.status_code == 200 and explicit.headers["cache-control"] == "public, max-age=3600"
+    assert "/2026120917/2/" in explicit.json()["tiles"][0]
+
+
+@pytest.mark.parametrize(
+    ("url", "status"),
+    [
+        ("/tilejson/nope.json", 404),
+        ("/tilejson/gtg_edr.json?level=FL999", 404),
+        ("/tilejson/gtg_edr.json?fhr=19", 404),
+        ("/tilejson/ifi_prob.json?fhr=0", 404),  # IFI has no f000
+        ("/tilejson/ifi_prob.json?level=FL340", 404),  # IFI tops out at FL300
+        ("/tilejson/t2m.json?fhr=1", 404),
+        ("/tilejson/t2m.json?level=FL340", 400),  # surface layer
+        ("/tilejson/gtg_edr.json?run=bad", 400),
+        ("/tilejson/t2m.json?run=2026120917", 400),  # not a GFS cycle
+        ("/tilejson/gtg_edr.json?run=2024060100", 404),  # outside the served window
+        ("/tilejson/gtg_edr.json?fhr=x", 422),
+    ],
+)
+def test_tilejson_errors(client, url, status):
+    assert client.get(url).status_code == status
+
+
+def test_tilejson_public_url_ignores_host_header(client, monkeypatch):
+    _cors_settings(monkeypatch, "", WOGM_PUBLIC_URL="https://wx.example.org/wogm/")
+    doc = client.get("/tilejson/gtg_edr.json?fhr=1", headers={"Host": "attacker.example"}).json()
+    assert doc["tiles"][0].startswith("https://wx.example.org/wogm/tiles/gtg_edr/2026120918/1/")
+    assert doc["wogm:legend"] == "https://wx.example.org/wogm/api/layers/gtg_edr/legend"
+    assert "attacker" not in str(doc)
+    # even an invalid Host header does not matter then
+    assert client.get("/tilejson/t2m.json", headers={"Host": "bad host/"}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("host", "ok"),
+    [
+        ("wx.example.org", True),
+        ("127.0.0.1:8000", True),
+        ("[::1]:8000", True),
+        ("evil.example/path", False),
+        ("evil.example?x=1", False),
+        ('evil"<script>', False),
+        ("user@evil.example", False),
+        ("a_b.example", False),
+        ("host:99999", False),
+    ],
+)
+def test_tilejson_host_header_is_validated_without_public_url(client, host, ok):
+    r = client.get("/tilejson/t2m.json", headers={"Host": host})
+    if ok:
+        assert r.status_code == 200 and r.json()["tiles"][0].startswith(f"http://{host.lower()}/tiles/")
+    else:
+        assert r.status_code == 400 and "WOGM_PUBLIC_URL" in r.json()["detail"]
+
+
+def test_tilejson_uses_the_tile_rate_limit(client):
+    clock = FakeClock()
+    app_module.limits.reset(app_module.config.Settings(tile_burst=2, tile_rate_per_min=60), clock=clock)
+    assert client.get("/tilejson/t2m.json").status_code == 200
+    assert client.get("/tiles/t2m/latest/0/0/0/0.png").status_code == 200
+    r = client.get("/tilejson/t2m.json")  # shares the tile bucket
+    assert r.status_code == 429 and r.headers["Retry-After"] == "1"
+
+
+def test_tilejson_in_openapi(client):
+    assert "/tilejson/{layer}.json" in client.get("/openapi.json").json()["paths"]
+
+
+def test_startup_logs_embedding_config(monkeypatch, caplog):
+    import logging
+
+    _cors_settings(monkeypatch, ORIGIN, WOGM_PUBLIC_URL="https://wx.example.org")
+    monkeypatch.setattr(app_module.pruner, "start", lambda: None)
+    monkeypatch.setattr(app_module.pruner, "stop", lambda: None)
+    monkeypatch.setattr(app_module.log, "propagate", True)
+    with caplog.at_level(logging.INFO, logger="wogm"), TestClient(app_module.app):
+        pass
+    text = caplog.text
+    assert f"CORS on for {ORIGIN}" in text and "WOGM_PUBLIC_URL=https://wx.example.org" in text

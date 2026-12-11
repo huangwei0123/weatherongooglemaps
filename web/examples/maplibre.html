@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>wogm tiles in MapLibre GL JS</title>
+  <!-- MapLibre GL JS 6.22.0, pinned with Subresource Integrity (sha384 computed from the npm
+       tarball maplibre-gl-6.22.0.tgz, byte-identical to the unpkg files, 2026-12-11). -->
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.22.0/dist/maplibre-gl.css"
+        integrity="sha384-JF+nm1xJ1Wse+O5mj+7zpKoPWmNhYx6UJf/zX+dqkO6GfbdjW/xnduVFSSPStPdA"
+        crossorigin="anonymous">
+  <style>
+    html, body, #map { height: 100%; margin: 0; }
+    #info { position: absolute; left: 8px; top: 8px; z-index: 2; max-width: 46em; padding: 6px 8px;
+            background: rgba(255,255,255,.9); font: 13px/1.35 system-ui, sans-serif; border-radius: 4px; }
+    #legend span { display: inline-block; width: 12px; height: 12px; margin: 0 3px 0 8px; vertical-align: -2px; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div id="info"><div id="status">Loading…</div><div id="legend"></div></div>
+  <script type="module">
+    import { apiBase, escapeHtml, loadLegend, loadSigmets, loadTileSource, mapParams, OSM, statusText }
+      from "./common.js";
+
+    // MapLibre 6 ships as ES modules (main module + a module worker). A <script integrity> only
+    // covers a classic script, so both files are fetched with fetch()'s `integrity` option (the
+    // browser refuses them on a hash mismatch) and run from blob: URLs.
+    const ML = "https://unpkg.com/maplibre-gl@6.22.0/dist/";
+    const SRI = {
+      "maplibre-gl.mjs": "sha384-b/+WndgAfRx18rL8sxDgBQxaX8wwW5DoPPgbnWVjMsnTEEEIQYduyRhrDkAJRZmj",
+      "maplibre-gl-worker.mjs": "sha384-Tn2t8J83he9JYuGmgZ+EfG2zKMMSR4G0aeEly77McqDiUiAlhUKOBvJM0lGKy7bj",
+    };
+    async function verifiedBlobUrl(file) {
+      const r = await fetch(ML + file, { integrity: SRI[file], mode: "cors", credentials: "omit" });
+      if (!r.ok) throw new Error(`${file}: HTTP ${r.status}`);
+      return URL.createObjectURL(new Blob([await r.text()], { type: "text/javascript" }));
+    }
+
+    const statusEl = document.getElementById("status");
+    try {
+      const maplibregl = await import(await verifiedBlobUrl("maplibre-gl.mjs"));
+      maplibregl.setWorkerUrl(await verifiedBlobUrl("maplibre-gl-worker.mjs"));
+
+      const api = apiBase(location.search, location.origin);
+      const params = mapParams(location.search);
+      const [src, sig] = await Promise.all([loadTileSource(api, params), loadSigmets(api)]);
+
+      const map = new maplibregl.Map({
+        container: "map",
+        center: [-97.5, 38.5],
+        zoom: 3.4,
+        maxZoom: 10,
+        style: {
+          version: 8,
+          sources: {
+            osm: { type: "raster", tiles: [OSM.tiles], tileSize: 256, attribution: escapeHtml(OSM.attribution) },
+            // The fields of the TileJSON are copied rather than passing `url:` so that the
+            // attribution can be escaped (MapLibre renders attributions as HTML).
+            wogm: {
+              type: "raster",
+              tiles: src.tiles,
+              tileSize: 256,
+              minzoom: src.minzoom,
+              maxzoom: src.maxzoom,
+              ...(src.bounds ? { bounds: src.bounds } : {}),
+              attribution: escapeHtml(src.attribution),
+            },
+            sigmet: { type: "geojson", data: sig.fc, attribution: "SIGMETs: NOAA/NWS AWC" },
+          },
+          layers: [
+            { id: "osm", type: "raster", source: "osm" },
+            { id: "wogm", type: "raster", source: "wogm", paint: { "raster-opacity": 0.8, "raster-resampling": "nearest" } },
+            { id: "sigmet-fill", type: "fill", source: "sigmet", paint: { "fill-color": "#c62828", "fill-opacity": 0.12 } },
+            { id: "sigmet-line", type: "line", source: "sigmet", paint: { "line-color": "#c62828", "line-width": 2 } },
+          ],
+        },
+      });
+      map.on("error", (e) => console.error("maplibre:", e.error?.message ?? e));
+      statusEl.textContent = statusText(src, sig);
+
+      const legend = document.getElementById("legend");
+      for (const stop of await loadLegend(src.legendUrl)) {
+        const sw = document.createElement("span");
+        sw.style.background = stop.color;
+        legend.append(sw, document.createTextNode(stop.label));
+      }
+      window.wogmExample = { map, src, sig }; // for automated checks
+    } catch (err) {
+      statusEl.textContent = `Error: ${err.message || err}`;
+      console.error(err);
+    }
+  </script>
+</body>
+</html>

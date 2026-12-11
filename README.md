@@ -225,6 +225,8 @@ at import with a `ValueError` naming the variable. Source: `wogm/config.py`, exc
 | `WOGM_API_RATE_PER_MIN` | `30` | 1–1 000 000 | Per client: `/api/pireps` + `/api/advisories` per minute (burst = same value) |
 | `WOGM_TRUST_PROXY` | `0` | 0–5 | Number of trusted reverse proxies. `0`: limit by the TCP peer address, ignore `X-Forwarded-For`. `N ≥ 1`: use the N-th `X-Forwarded-For` entry **from the right** (the address the outermost trusted proxy saw); fewer entries or a non-IP entry → TCP peer |
 | `WOGM_DOCS` | `1` | `1/true/yes/on` or `0/false/no/off` | Serve `/docs`, `/redoc`, `/openapi.json`; `0` → 404 |
+| `WOGM_CORS_ORIGINS` | empty (CORS off) | comma list of `http(s)://host[:port]` origins, or `*` alone | Opt-in CORS (M6) for GET/HEAD on `/tiles/`, `/tilejson/`, `/api/` only; never with credentials; exposes `X-WOGM-Run`, `Retry-After`. Paths, queries, user info, wildcards in host names and `*` mixed with origins are refused at startup |
+| `WOGM_PUBLIC_URL` | empty | `http(s)://host[:port][/prefix]` | Base of the absolute URLs in `/tilejson/{layer}.json` (M6). Set it behind a reverse proxy: the request `Host` header is then never used. Unset: scheme + validated `Host` header (400 if malformed) |
 
 The tile defaults (burst 600, 1200/min) were raised by user decision from the planned 120/600,
 which produced 429s on a 4K page load, fast zoom/pan and hour-by-hour slider stepping

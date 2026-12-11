@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>wogm tiles in Leaflet</title>
+  <!-- Leaflet 1.9.4, pinned with Subresource Integrity (sha384 of the unpkg files; the sha256 of
+       the same files is the one pinned in web/main.js, checked 2026-12-11). -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H"
+        crossorigin="anonymous">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+          integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"
+          crossorigin="anonymous"></script>
+  <style>
+    html, body, #map { height: 100%; margin: 0; }
+    #info { position: absolute; left: 50px; top: 8px; z-index: 1000; max-width: 46em; padding: 6px 8px;
+            background: rgba(255,255,255,.9); font: 13px/1.35 system-ui, sans-serif; border-radius: 4px; }
+    #legend span { display: inline-block; width: 12px; height: 12px; margin: 0 3px 0 8px; vertical-align: -2px; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div id="info"><div id="status">Loading…</div><div id="legend"></div></div>
+  <script type="module">
+    import { apiBase, escapeHtml, loadLegend, loadSigmets, loadTileSource, mapParams, OSM, statusText }
+      from "./common.js";
+
+    const statusEl = document.getElementById("status");
+    try {
+      const api = apiBase(location.search, location.origin);
+      const params = mapParams(location.search);
+      const [src, sig] = await Promise.all([loadTileSource(api, params), loadSigmets(api)]);
+
+      const map = L.map("map", { maxZoom: 10 }).setView([38.5, -97.5], 4);
+      L.tileLayer(OSM.tiles, { maxZoom: 10, attribution: escapeHtml(OSM.attribution) }).addTo(map);
+      // <img> tiles: they load without CORS, only the TileJSON / GeoJSON fetches need it.
+      L.tileLayer(src.tiles[0], {
+        opacity: 0.8,
+        minZoom: src.minzoom,
+        maxNativeZoom: src.maxzoom,
+        maxZoom: 10,
+        attribution: escapeHtml(src.attribution), // Leaflet renders attributions as HTML
+        ...(src.bounds ? { bounds: [[src.bounds[1], src.bounds[0]], [src.bounds[3], src.bounds[2]]] } : {}),
+      }).addTo(map);
+      L.geoJSON(sig.fc, {
+        style: { color: "#c62828", weight: 2, fillOpacity: 0.12 },
+        attribution: "SIGMETs: NOAA/NWS AWC",
+      }).addTo(map);
+      statusEl.textContent = statusText(src, sig);
+
+      const legend = document.getElementById("legend");
+      for (const stop of await loadLegend(src.legendUrl)) {
+        const sw = document.createElement("span");
+        sw.style.background = stop.color;
+        legend.append(sw, document.createTextNode(stop.label));
+      }
+      window.wogmExample = { map, src, sig };
+    } catch (err) {
+      statusEl.textContent = `Error: ${err.message || err}`;
+      console.error(err);
+    }
+  </script>
+</body>
+</html>

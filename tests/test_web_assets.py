@@ -79,3 +79,44 @@ def test_icons_referenced_by_index_html_exist() -> None:
 def test_symbol_key_text() -> None:
     html = (WEB / "index.html").read_text(encoding="utf-8")
     assert "Same colour = same category as the tile legend" in html
+
+
+# ---------------------------------------------------------------- M6: embedding examples
+
+EXAMPLES = WEB / "examples"
+PINNED = {
+    "maplibre.html": "maplibre-gl@6.22.0",
+    "openlayers.html": "ol@10.11.0",
+    "leaflet.html": "leaflet@1.9.4",
+}
+
+
+@pytest.mark.parametrize("page", sorted(PINNED))
+def test_example_pages_pin_versions_with_sri(page: str) -> None:
+    html = (EXAMPLES / page).read_text(encoding="utf-8")
+    tags = re.findall(r"<(?:script|link)\b[^>]*>", html, flags=re.S)
+    external = [t for t in tags if re.search(r'(?:src|href)="https?://', t)]
+    assert external or page == "maplibre.html"
+    for tag in external:  # every third-party <script>/<link> has an exact version and a hash
+        assert PINNED[page] in tag, tag
+        assert re.search(r'integrity="sha(256|384|512)-[A-Za-z0-9+/=]{40,}"', tag), tag
+        assert 'crossorigin="anonymous"' in tag, tag
+    # no unpinned CDN URLs anywhere in the page (e.g. "@latest" or a bare package name)
+    for url in re.findall(r"https://(?:unpkg\.com|cdn\.jsdelivr\.net)/[^\"'\s]+", html):
+        assert PINNED[page] in url, url
+    assert "./common.js" in html and "escapeHtml" in html
+
+
+def test_maplibre_modules_are_fetched_with_integrity() -> None:
+    html = (EXAMPLES / "maplibre.html").read_text(encoding="utf-8")
+    sri = dict(re.findall(r'"(maplibre-gl(?:-worker)?\.mjs)": "(sha384-[A-Za-z0-9+/=]{64})"', html))
+    assert set(sri) == {"maplibre-gl.mjs", "maplibre-gl-worker.mjs"}
+    assert "integrity: SRI[file]" in html and "setWorkerUrl" in html
+    assert 'const ML = "https://unpkg.com/maplibre-gl@6.22.0/dist/"' in html
+
+
+def test_leaflet_example_uses_the_same_files_as_the_app() -> None:
+    main = (WEB / "main.js").read_text(encoding="utf-8")
+    html = (EXAMPLES / "leaflet.html").read_text(encoding="utf-8")
+    for url in re.findall(r'"(https://unpkg\.com/leaflet@[^"]+)"', main):
+        assert url in html, url
