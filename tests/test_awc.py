@@ -3,12 +3,15 @@
 Fixtures ``tests/fixtures/awc_*_sample.json`` were recorded once on 2026-12-10 (~20:47 UTC) from
 https://aviationweather.gov/api/data/{pirep,airsigmet,isigmet,gairmet}?format=json
 (pirep with bbox=20,-130,55,-60&age=2) and trimmed to a handful of records each. No live network here:
-every upstream call goes through ``httpx.MockTransport``.
+every upstream call goes through ``httpx.MockTransport``. Since M5c the mock answers each
+``pirep?date=...&age=...`` window with the fixture records inside it (both ends inclusive, like AWC),
+and the wall clock is pinned to the recording time (``RECORDED_AT``).
 """
 
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -19,6 +22,7 @@ from wogm import app as app_module
 from wogm import awc
 
 FIXTURES = Path(__file__).parent / "fixtures"
+RECORDED_AT = datetime(2026, 12, 10, 20, 47, tzinfo=UTC)
 
 
 def load(name: str) -> list[dict]:
@@ -33,12 +37,22 @@ class FakeClock:
         return self.t
 
 
+def in_window(records: list[dict], params: httpx.QueryParams) -> list[dict]:
+    """AWC semantics: ``date`` = window end, ``age`` = hours back, both ends inclusive."""
+    if "date" not in params:
+        return records
+    end = datetime.strptime(params["date"], "%Y%m%d_%H%M").replace(tzinfo=UTC)
+    start = end - timedelta(hours=float(params.get("age", "1")))
+    return [r for r in records if start.timestamp() <= r["obsTime"] <= end.timestamp()]
+
+
 class Upstream:
     """MockTransport handler serving the fixtures and recording requests."""
 
     def __init__(self, status: int = 200) -> None:
         self.requests: list[httpx.Request] = []
         self.status = status
+        self.pirep_records: list[dict] | None = None  # override the pirep fixture
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -47,7 +61,14 @@ class Upstream:
         endpoint = request.url.path.rsplit("/", 1)[-1]
         if endpoint == "pirep" and "bbox" not in request.url.params:
             return httpx.Response(400, json={"status": "error", "error": "Must specify bounding box"})
+        if endpoint == "pirep":
+            recs = self.pirep_records if self.pirep_records is not None else load("pirep")
+            return httpx.Response(200, json=in_window(recs, request.url.params))
         return httpx.Response(200, json=load(endpoint))
+
+    def pirep_dates(self) -> list[tuple[str, str]]:
+        pireps = [r for r in self.requests if r.url.path.endswith("pirep")]
+        return [(r.url.params["date"], r.url.params["age"]) for r in pireps]
 
 
 @pytest.fixture
@@ -56,6 +77,7 @@ def upstream(monkeypatch):
     clock = FakeClock()
     c = awc.AwcClient(clock=clock, transport=httpx.MockTransport(up))
     monkeypatch.setattr(awc, "client", c)
+    monkeypatch.setattr(awc, "utcnow", lambda: RECORDED_AT)
     up.clock = clock  # type: ignore[attr-defined]
     up.client = c  # type: ignore[attr-defined]
     return up
@@ -248,33 +270,117 @@ def test_parse_fl_and_bbox():
 def test_cache_ttl(upstream):
     a = awc.pireps(awc.CONUS_BBOX, 2)
     b = awc.pireps(awc.CONUS_BBOX, 2)
-    assert len(upstream.requests) == 1  # second call within the TTL is served from the cache
+    assert len(upstream.requests) == 4  # 4 windows; the second call is served from the cache
     assert a["metadata"]["cached"] is False and b["metadata"]["cached"] is True
     assert a["features"] == b["features"]
     upstream.clock.t += awc.TTL_S - 1
     awc.pireps(awc.CONUS_BBOX, 2)
-    assert len(upstream.requests) == 1
-    upstream.clock.t += 2  # TTL expired
+    assert len(upstream.requests) == 4
+    upstream.clock.t += 2  # TTL expired: only the open window (20:30-21:00) is fetched again
     c = awc.pireps(awc.CONUS_BBOX, 2)
-    assert len(upstream.requests) == 2
+    assert upstream.pirep_dates()[4:] == [("20261210_2100", "0.5")]
     assert c["metadata"]["cached"] is False
+    assert len(c["features"]) == 11
+
+
+def test_closed_window_ttl(upstream):
+    awc.pireps(awc.CONUS_BBOX, 2)
+    meta = awc.pireps(awc.CONUS_BBOX, 2)["metadata"]
+    # at 20:47 the window ending 20:30 is 17 min old -> closed; the 21:00 one is open
+    assert [w["closed"] for w in meta["windows"]] == [False, True, True, True]
+    upstream.clock.t += awc.CLOSED_TTL_S - 1
+    awc.pireps(awc.CONUS_BBOX, 2)
+    assert len(upstream.requests) == 5  # the open window was refreshed, closed ones are still cached
+    upstream.clock.t += 2
+    awc.pireps(awc.CONUS_BBOX, 2)
+    assert len(upstream.requests) == 8  # the three closed windows expired; the open one is 2 s old
+
+
+def test_recently_ended_window_is_open(upstream, monkeypatch):
+    monkeypatch.setattr(awc, "utcnow", lambda: RECORDED_AT.replace(minute=35))
+    meta = awc.pireps(awc.CONUS_BBOX, 2)["metadata"]
+    # 20:35: the window ending 20:30 may still receive late reports -> short TTL
+    assert [w["closed"] for w in meta["windows"]] == [False, False, True, True]
+    upstream.clock.t += awc.TTL_S + 1
+    awc.pireps(awc.CONUS_BBOX, 2)
+    assert upstream.pirep_dates()[4:] == [("20261210_2100", "0.5"), ("20261210_2030", "0.5")]
+
+
+def test_pirep_windows_age2():
+    wins = awc.pirep_windows(RECORDED_AT, 2)
+    as_text = [(a.strftime("%H:%M"), b.strftime("%H:%M")) for a, b in wins]
+    assert as_text == [("20:30", "21:00"), ("20:00", "20:30"), ("19:30", "20:00"), ("18:30", "19:30")]
+    assert wins[-1][0] <= RECORDED_AT - timedelta(hours=2)  # the 2 h are fully covered
+    for age in range(1, awc.MAX_AGE_H + 1):
+        w = awc.pirep_windows(RECORDED_AT.replace(minute=0, second=0), age)
+        assert len(w) == 2 * age
+        assert w[-1][0] <= RECORDED_AT.replace(minute=0) - timedelta(hours=age)
+    with pytest.raises(ValueError):
+        awc.pirep_windows(RECORDED_AT, 0)
+
+
+def test_pirep_window_urls(upstream):
+    awc.pireps(awc.CONUS_BBOX, 2)
+    assert upstream.pirep_dates() == [
+        ("20261210_2100", "0.5"),
+        ("20261210_2030", "0.5"),
+        ("20261210_2000", "0.5"),
+        ("20261210_1930", "1"),
+    ]
+    assert all(r.url.params["bbox"] == "20,-130,55,-60" for r in upstream.requests)
+
+
+def test_pireps_merge_dedup_and_window(upstream):
+    recs = load("pirep")
+    boundary = dict(recs[0], obsTime=int(datetime(2026, 12, 10, 20, 30, tzinfo=UTC).timestamp()))
+    too_old = dict(recs[1], obsTime=int(datetime(2026, 12, 10, 18, 40, tzinfo=UTC).timestamp()))
+    upstream.pirep_records = [*recs, boundary, too_old]
+    fc = awc.pireps(awc.CONUS_BBOX, 2)
+    meta = fc["metadata"]
+    assert meta["window"] == ["2026-12-10T18:47:00Z", "2026-12-10T20:47:00Z"]
+    # the 20:30 report is returned by two windows but kept once; the 18:40 one is outside the 2 h
+    assert meta["upstream_count"] == 11 + 2 + 1
+    assert meta["count"] == 12
+    times = [f["properties"]["obs_time"] for f in fc["features"]]
+    assert times.count("2026-12-10T20:30:00Z") == 1
+    assert "2026-12-10T18:40:00Z" not in times
+    assert times == sorted(times, reverse=True)  # newest first, like AWC
+    assert meta["truncated"] is False and meta["incomplete"] is False
+
+
+def test_pireps_partial_truncation(upstream):
+    rec = load("pirep")[0]
+    t0 = datetime(2026, 12, 10, 20, 0, tzinfo=UTC).timestamp()
+    # 400 distinct reports in 19:30-20:00 (one window hits the AWC cap), a few elsewhere
+    busy = [dict(rec, obsTime=int(t0 - 60 - k), rawOb=f"UA {k}") for k in range(awc.MAX_RESULTS)]
+    upstream.pirep_records = [*busy, *load("pirep")[:3]]
+    fc = awc.pireps(awc.CONUS_BBOX, 2)
+    meta = fc["metadata"]
+    assert meta["truncated"] is True
+    assert [w["truncated"] for w in meta["windows"]] == [False, False, True, False]
+    assert meta["count"] > awc.MAX_RESULTS  # no longer cut at the newest 400
 
 
 def test_cache_key_includes_params(upstream):
-    awc.pireps(awc.CONUS_BBOX, 2)
-    awc.pireps(awc.CONUS_BBOX, 1)
-    awc.pireps((30.0, -110.0, 40.0, -100.0), 1)
-    assert len(upstream.requests) == 3
+    awc.pireps(awc.CONUS_BBOX, 2)  # 4 windows
+    awc.pireps(awc.CONUS_BBOX, 1)  # open half hour shared; + the hour 19:30-20:30
+    awc.pireps((30.0, -110.0, 40.0, -100.0), 1)  # other bbox: 2 new windows
+    assert len(upstream.requests) == 7
     awc.advisories("sigmet")
     awc.advisories("sigmet")
-    assert len(upstream.requests) == 4
+    assert len(upstream.requests) == 8
 
 
 def test_upstream_request_shape(upstream):
     awc.pireps(awc.CONUS_BBOX, 2)
     req = upstream.requests[0]
     assert str(req.url).startswith("https://aviationweather.gov/api/data/pirep?")
-    assert dict(req.url.params) == {"bbox": "20,-130,55,-60", "age": "2", "format": "json"}
+    assert dict(req.url.params) == {
+        "bbox": "20,-130,55,-60",
+        "date": "20261210_2100",
+        "age": "0.5",
+        "format": "json",
+    }
     ua = req.headers["user-agent"]
     assert ua == awc.USER_AGENT and "@" not in ua  # generic, no personal data
     for kind, endpoint in (("sigmet", "airsigmet"), ("isigmet", "isigmet"), ("gairmet", "gairmet")):
@@ -308,15 +414,26 @@ def test_204_is_empty(monkeypatch):
 
 
 def test_rate_guard(upstream, monkeypatch):
-    monkeypatch.setattr(awc, "MAX_UPSTREAM_PER_MIN", 2)
-    awc.pireps(awc.CONUS_BBOX, 1)
-    awc.pireps(awc.CONUS_BBOX, 2)
+    monkeypatch.setattr(awc, "MAX_UPSTREAM_PER_MIN", 3)
+    awc.pireps(awc.CONUS_BBOX, 1)  # 2 windows
+    awc.advisories("sigmet")
     with pytest.raises(awc.AwcRateLimited):
-        awc.pireps(awc.CONUS_BBOX, 3)
-    assert len(upstream.requests) == 2
-    upstream.clock.t += 61  # window slides
-    awc.pireps(awc.CONUS_BBOX, 3)
+        awc.pireps((30.0, -110.0, 40.0, -100.0), 1)  # no window can be fetched or served from cache
     assert len(upstream.requests) == 3
+    upstream.clock.t += 61  # window slides
+    awc.pireps((30.0, -110.0, 40.0, -100.0), 1)
+    assert len(upstream.requests) == 5
+
+
+def test_rate_guard_partial_windows(upstream, monkeypatch):
+    monkeypatch.setattr(awc, "MAX_UPSTREAM_PER_MIN", 5)
+    awc.pireps(awc.CONUS_BBOX, 2)  # 4 requests
+    fc = awc.pireps(awc.CONUS_BBOX, 3)  # 3 shared windows cached, 3 new; budget allows 1
+    meta = fc["metadata"]
+    assert len(upstream.requests) == 5
+    assert meta["incomplete"] is True
+    assert sum("error" in w for w in meta["windows"]) == 2
+    assert len(fc["features"]) == 11  # the windows served from the cache still count
 
 
 def test_concurrent_requests_collapse(upstream):
@@ -344,16 +461,17 @@ def test_api_pireps(api, upstream):
     assert len(body["features"]) == 11
     assert body["metadata"]["bbox"] == [20.0, -130.0, 55.0, -60.0]
     assert body["metadata"]["age_h"] == 2
-    r2 = api.get("/api/pireps")  # defaults: CONUS bbox, 2 h -> same cache entry
+    assert body["metadata"]["window"] == ["2026-12-10T18:47:00Z", "2026-12-10T20:47:00Z"]
+    r2 = api.get("/api/pireps")  # defaults: CONUS bbox, 2 h -> same cache entries
     assert r2.json()["metadata"]["cached"] is True
-    assert len(upstream.requests) == 1
+    assert len(upstream.requests) == 4
 
 
 def test_api_pireps_fl_filter(api, upstream):
     body = api.get("/api/pireps", params={"fl": "FL340"}).json()
     assert body["metadata"]["count"] == 2
     assert api.get("/api/pireps").json()["metadata"]["count"] == 11  # filter does not touch the cache
-    assert len(upstream.requests) == 1
+    assert len(upstream.requests) == 4
 
 
 @pytest.mark.parametrize(

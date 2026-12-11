@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -54,7 +55,26 @@ class Layer:
     resample: str = "bilinear"  # "nearest" for categorical fields
     product: str | None = None  # DAFS product key ("gtg", "ifi"); None for GFS
     attribution: str = "NOAA GFS"
+    # Projected grids only: grid cells along ``edge_mask_sides`` ("west", "east", "south",
+    # "north") drawn transparent, to hide boundary artefacts of the upstream model (M5c).
+    edge_mask_cells: int = 0
+    edge_mask_sides: tuple[str, ...] = ("east",)
     transform: Callable[[np.ndarray], np.ndarray] = field(default=identity, repr=False)
+
+    def edge_mask(self) -> dict[str, int]:
+        """``{side: cells}`` for the sampler; empty when nothing is masked."""
+        if self.edge_mask_cells <= 0:
+            return {}
+        return {side: self.edge_mask_cells for side in self.edge_mask_sides}
+
+    def cache_name(self) -> str:
+        """Directory name for this layer's rendered tiles. Render options that change the pixels
+        (the edge mask) are part of it, so tiles rendered with other settings are never reused:
+        ``gtg_edr@e12`` for a 12-cell east mask, plain ``t2m`` without one."""
+        mask = self.edge_mask()
+        if not mask:
+            return self.name
+        return self.name + "@" + "".join(f"{side[0]}{cells}" for side, cells in sorted(mask.items()))
 
     def legend_dict(self) -> dict[str, Any]:
         """Short legend description embedded in /api/layers."""
@@ -92,6 +112,7 @@ class Layer:
             "legend": self.legend_dict(),
             "product": self.product,
             "attribution": self.attribution,
+            "edge_mask": self.edge_mask() or None,
         }
 
 
@@ -131,6 +152,24 @@ def legend(layer: Layer, n_stops: int = 9) -> dict[str, Any]:
     return out
 
 
+def _env_int(name: str, default: int, lo: int = 0, hi: int = 200) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
+    if not (lo <= value <= hi):
+        raise ValueError(f"{name} must be in {lo}..{hi}, got {value}")
+    return value
+
+
+# Width (grid cells, 3 km each) of the transparent strip along the DAFS GTG eastern boundary.
+# Measured band width 9-12 cells (see the gtg_edr comment); 0 disables the mask.
+GTG_EAST_EDGE_MASK_CELLS = _env_int("WOGM_GTG_EAST_EDGE_MASK", 12)
+
+
 LAYERS: dict[str, Layer] = {
     "t2m": Layer(
         name="t2m",
@@ -166,6 +205,12 @@ LAYERS: dict[str, Layer] = {
         colors=("#7cc8f0", "#f2d024", "#f07818", "#c01c6c"),
         labels=("light", "moderate", "severe", "extreme"),
         attribution="NOAA/NWS DAFS (GTG v4, IFI v2)",
+        # DAFS GTG eastern-boundary band (round-2 evaluation: 45 % >= light in col -1 vs 1-4 %
+        # inside, f001 FL340). Re-measured 2026-12-11 (WORKLOG M5c): runs 2026121018/19/23 f001
+        # FL340 have 38-41 % >= light in col -1, decaying to the 6-9 % baseline by col -9..-12;
+        # run 2026121114 showed no band. GTG-N (gtgn t2300z) had none, so M4b keeps 0.
+        edge_mask_cells=GTG_EAST_EDGE_MASK_CELLS,
+        edge_mask_sides=("east",),
     ),
     # NOAA DAFS IFI v2 icing probability (0-1 in the GRIB, shown as %), CONUS 3 km.
     "ifi_prob": Layer(

@@ -4,6 +4,9 @@ Endpoints (verified 2026-12-10, ``format=json``):
 
 - ``/api/data/pirep``: needs ``bbox=minLat,minLon,maxLat,maxLon`` (or stations); ``age`` in hours.
   At most 400 reports are returned (newest first), so a busy CONUS window is truncated.
+  ``date=YYYYMMDD_HHMM`` + ``age`` returns the window ending at ``date`` (both ends inclusive);
+  a fractional ``age=0.5`` and a ``date`` in the near future are accepted (verified 2026-12-11).
+  :func:`pireps` therefore splits a request into fixed, cacheable half-hour windows (M5c).
 - ``/api/data/airsigmet``: US domestic SIGMETs (incl. convective) / AIRMETs; altitudes in ft.
 - ``/api/data/isigmet``: international SIGMETs (ICAO format); ``coords`` is a ring, or a list
   of rings when ``geom == "AREAS"``.
@@ -24,7 +27,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -35,9 +38,12 @@ BASE_URL = "https://aviationweather.gov/api/data"
 USER_AGENT = "wogm/0.1 (aviation weather tile viewer)"  # generic; never put personal data here
 TIMEOUT = httpx.Timeout(10.0)
 TTL_S = 300.0  # 5 min per (endpoint, params)
+CLOSED_TTL_S = 3600.0  # PIREP windows whose end is CLOSED_AFTER_S in the past change rarely
+CLOSED_AFTER_S = 600.0  # late reports still arrive for ~10 min after a window ends
+WINDOW_MIN = 30  # PIREP window length in minutes (aligned to :00 / :30 UTC)
 STALE_MAX_S = 3600.0  # serve a cached copy up to 1 h old when AWC fails
 MAX_UPSTREAM_PER_MIN = 20  # our own guard, well below AWC's 100 requests/min
-MAX_CACHE_ENTRIES = 64
+MAX_CACHE_ENTRIES = 128  # PIREP windows are cached individually
 MAX_RESULTS = 400  # AWC returns at most 400 entries; a full page means "truncated"
 
 ENDPOINTS = {"pirep", "airsigmet", "isigmet", "gairmet"}
@@ -87,7 +93,8 @@ class AwcClient:
         self.transport = transport
         self.ttl_s = ttl_s
         self.upstream_requests = 0
-        self._cache: dict[tuple, tuple[float, str, Any]] = {}  # key -> (clock time, UTC ISO, data)
+        # key -> (clock time, UTC ISO, data, ttl seconds)
+        self._cache: dict[tuple, tuple[float, str, Any, float]] = {}
         self._recent: deque[float] = deque()
         self._lock = threading.Lock()  # guards the dicts
         self._fetch_locks: dict[str, threading.Lock] = {e: threading.Lock() for e in ENDPOINTS}
@@ -110,8 +117,12 @@ class AwcClient:
             self._recent.popleft()
         return len(self._recent) < MAX_UPSTREAM_PER_MIN
 
-    def get(self, endpoint: str, params: dict[str, str]) -> tuple[Any, dict]:
-        """Return ``(data, info)``; info has ``cached``, ``stale``, ``age_s`` and ``fetched_at``."""
+    def get(self, endpoint: str, params: dict[str, str], ttl_s: float | None = None) -> tuple[Any, dict]:
+        """Return ``(data, info)``; info has ``cached``, ``stale``, ``age_s`` and ``fetched_at``.
+
+        ``ttl_s`` (default: the client's TTL) is stored with a freshly fetched entry, so a
+        closed PIREP window can be kept longer than the open one.
+        """
         if endpoint not in ENDPOINTS:
             raise ValueError(f"unknown AWC endpoint {endpoint!r}")
         params = {**params, "format": "json"}
@@ -121,7 +132,7 @@ class AwcClient:
             now = self.clock()
             with self._lock:
                 hit = self._cache.get(key)
-                if hit is not None and now - hit[0] < self.ttl_s:
+                if hit is not None and now - hit[0] < hit[3]:
                     log.info("AWC cache hit %s %s (age %.0f s)", endpoint, _qs(params), now - hit[0])
                     return hit[2], _info(hit, now, cached=True, stale=False)
                 allowed = self._allow_upstream(now)
@@ -133,7 +144,7 @@ class AwcClient:
                 data = self._fetch(endpoint, params)
             except AwcError as exc:
                 return self._stale(key, now, endpoint, exc)
-            entry = (now, _utc_now(), data)
+            entry = (now, _utc_now(), data, self.ttl_s if ttl_s is None else ttl_s)
             with self._lock:
                 self._cache[key] = entry
                 while len(self._cache) > MAX_CACHE_ENTRIES:  # drop the oldest entry
@@ -175,7 +186,7 @@ def _utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _info(entry: tuple[float, str, Any], now: float, cached: bool, stale: bool) -> dict:
+def _info(entry: tuple[float, str, Any, float], now: float, cached: bool, stale: bool) -> dict:
     return {"cached": cached, "stale": stale, "age_s": round(now - entry[0]), "fetched_at": entry[1]}
 
 
@@ -470,12 +481,123 @@ def filter_fl(fc: dict, fl: int | None, tol: int = FL_TOLERANCE) -> dict:
 # ---------------------------------------------------------------- public API
 
 
-def pireps(bbox: tuple[float, float, float, float] = CONUS_BBOX, age: int = DEFAULT_AGE_H) -> dict:
+def utcnow() -> datetime:
+    """Wall clock for PIREP windows (monkeypatched in tests)."""
+    return datetime.now(UTC)
+
+
+def _fmt(t: datetime) -> str:
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def pirep_windows(now: datetime, age: int) -> list[tuple[datetime, datetime]]:
+    """Fixed upstream windows ``(start, end)`` that together cover ``[now - age h, now]``.
+
+    Windows are aligned to :00/:30 UTC so their cache keys stay stable: the open half hour
+    ``[F, F+30 min]`` (F = ``now`` floored to :00/:30; its end may lie in the future, which AWC
+    accepts), ``2*age - 2`` closed half hours before it, and one closed **hour** at the old end.
+    Half hours throughout would need ``2*age + 1`` requests; merging the oldest two keeps it at
+    ``2*age`` (4 for the default 2 h). AWC returns the newest reports first, so if that hour hits
+    the 400 cap the reports lost are its oldest ones. Newest window first.
+    """
     if not (1 <= age <= MAX_AGE_H):
         raise ValueError(f"age must be 1-{MAX_AGE_H} hours")
-    data, info = client.get("pirep", {"bbox": bbox_param(bbox), "age": str(age)})
-    fc = to_feature_collection("pirep", data, info)
-    fc["metadata"].update(bbox=list(bbox), age_h=age)
+    now = now.astimezone(UTC).replace(second=0, microsecond=0)
+    floor = now.replace(minute=now.minute - now.minute % WINDOW_MIN)
+    half = timedelta(minutes=WINDOW_MIN)
+    ends = [floor + half - k * half for k in range(2 * age - 1)]
+    windows = [(e - half, e) for e in ends]
+    oldest_end = windows[-1][0]
+    windows.append((oldest_end - 2 * half, oldest_end))
+    return windows
+
+
+def _window_params(bbox: tuple[float, float, float, float], start: datetime, end: datetime) -> dict:
+    hours = (end - start).total_seconds() / 3600.0
+    return {"bbox": bbox_param(bbox), "date": end.strftime("%Y%m%d_%H%M"), "age": f"{hours:g}"}
+
+
+def _obs_epoch(rec: dict) -> float | None:
+    t = rec.get("obsTime")
+    if isinstance(t, int | float):
+        return float(t)
+    if isinstance(t, str) and t:
+        try:
+            return datetime.fromisoformat(t.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def pireps(
+    bbox: tuple[float, float, float, float] = CONUS_BBOX,
+    age: int = DEFAULT_AGE_H,
+    now: datetime | None = None,
+) -> dict:
+    """PIREPs of the last ``age`` hours, fetched as cached half-hour windows (see :func:`pirep_windows`).
+
+    Records are merged and de-duplicated by ``(obsTime, lat, lon, rawOb)`` (window ends are
+    inclusive on both sides, so boundary reports appear twice) and clipped to
+    ``[now - age, now]``. A window whose end is more than ``CLOSED_AFTER_S`` old is cached for
+    ``CLOSED_TTL_S``, the others for ``TTL_S``. If some windows fail (and have no cached copy),
+    the rest is returned with ``metadata.incomplete = true``; if all fail, the first error is raised.
+    """
+    now = (now or utcnow()).astimezone(UTC)
+    windows = pirep_windows(now, age)
+    start_t = now - timedelta(hours=age)
+    merged: dict[tuple, dict] = {}
+    upstream_count = 0
+    win_meta: list[dict] = []
+    infos: list[dict] = []
+    errors: list[AwcError] = []
+    for w_start, w_end in windows:
+        closed = (now - w_end).total_seconds() > CLOSED_AFTER_S
+        params = _window_params(bbox, w_start, w_end)
+        try:
+            data, info = client.get("pirep", params, ttl_s=CLOSED_TTL_S if closed else TTL_S)
+        except AwcError as exc:
+            log.warning("AWC pirep window %s..%s failed: %s", _fmt(w_start), _fmt(w_end), exc)
+            errors.append(exc)
+            win_meta.append({"window": [_fmt(w_start), _fmt(w_end)], "error": str(exc)})
+            continue
+        infos.append(info)
+        upstream_count += len(data)
+        win_meta.append(
+            {
+                "window": [_fmt(w_start), _fmt(w_end)],
+                "upstream_count": len(data),
+                "truncated": len(data) >= MAX_RESULTS,
+                "closed": closed,
+                "cached": info["cached"],
+            }
+        )
+        for rec in data:
+            if not isinstance(rec, dict):
+                continue
+            t = _obs_epoch(rec)
+            if t is not None and not (start_t.timestamp() <= t <= now.timestamp()):
+                continue
+            key = (rec.get("obsTime"), rec.get("lat"), rec.get("lon"), rec.get("rawOb"))
+            merged.setdefault(key, rec)
+    if not infos:
+        raise errors[0]
+    records = sorted(merged.values(), key=lambda r: _obs_epoch(r) or 0.0, reverse=True)
+    info = {
+        "cached": all(i["cached"] for i in infos),
+        "stale": any(i["stale"] for i in infos),
+        "age_s": max(i["age_s"] for i in infos),
+        "fetched_at": min(i["fetched_at"] for i in infos),
+    }
+    fc = to_feature_collection("pirep", records, info)
+    fc["metadata"].update(
+        bbox=list(bbox),
+        age_h=age,
+        window=[_fmt(start_t), _fmt(now)],
+        upstream_count=upstream_count,
+        truncated=any(w.get("truncated") for w in win_meta),
+        incomplete=bool(errors),
+        windows=win_meta,
+    )
     return fc
 
 

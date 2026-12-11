@@ -144,3 +144,52 @@ def test_render_projected_tile_inside_and_outside():
     assert inside[..., 3].max() == 255 and inside[..., 3].min() == 0  # partly inside the grid
     outside = np.asarray(Image.open(io.BytesIO(render_tile(da, lyr, 4, 8, 8))))
     assert outside[..., 3].max() == 0
+
+
+def test_gtg_edge_mask_renders_transparent_east_strip():
+    """M5c: a synthetic LCC field of ones with an east edge mask -> masked columns transparent."""
+    import dataclasses
+
+    from tests.conftest import make_lcc_field
+    from wogm import grids
+
+    da = make_lcc_field(step=10, value="1.0")
+    nx = da.sizes["x"]
+    layer = dataclasses.replace(LAYERS["gtg_edr"], edge_mask_cells=3)
+    z, x, y = 4, 5, 5  # contains the north-east corner of the CONUS grid
+    alpha = np.asarray(Image.open(io.BytesIO(render_tile(da, layer, z, x, y))))[..., 3]
+    lon, lat = tile_lonlat(z, x, y)
+    fi, fj = grids.projected_grid(da.attrs).index(lon, lat)
+    inside = (fi >= 0) & (fi <= nx - 1) & (fj >= 0) & (fj <= da.sizes["y"] - 1)
+    masked = inside & (fi > nx - 1 - 3)
+    assert masked.sum() > 100 and (inside & ~masked).sum() > 100
+    assert np.all(alpha[masked] == 0)
+    assert np.all(alpha[inside & ~masked] == 255)  # 1.0 is "extreme" -> opaque
+    # without the mask the same strip is drawn
+    plain = np.asarray(Image.open(io.BytesIO(render_tile(da, LAYERS["t2m"], z, x, y))))[..., 3]
+    assert np.all(plain[masked] == 255)
+
+
+def test_gtg_layer_masks_east_edge_only():
+    from wogm.layers import GTG_EAST_EDGE_MASK_CELLS
+
+    assert GTG_EAST_EDGE_MASK_CELLS >= 10
+    assert LAYERS["gtg_edr"].edge_mask() == {"east": GTG_EAST_EDGE_MASK_CELLS}
+    for name in ("t2m", "ifi_prob", "ifi_sev"):
+        assert LAYERS[name].edge_mask() == {}
+    assert LAYERS["gtg_edr"].to_dict()["edge_mask"] == {"east": GTG_EAST_EDGE_MASK_CELLS}
+    assert LAYERS["gtg_edr"].cache_name() == f"gtg_edr@e{GTG_EAST_EDGE_MASK_CELLS}"
+    assert LAYERS["t2m"].cache_name() == "t2m"
+
+
+def test_edge_mask_env_setting(monkeypatch):
+    from wogm.layers import _env_int
+
+    monkeypatch.delenv("WOGM_GTG_EAST_EDGE_MASK", raising=False)
+    assert _env_int("WOGM_GTG_EAST_EDGE_MASK", 12) == 12
+    monkeypatch.setenv("WOGM_GTG_EAST_EDGE_MASK", "0")
+    assert _env_int("WOGM_GTG_EAST_EDGE_MASK", 12) == 0
+    for bad in ("x", "-1", "500"):
+        monkeypatch.setenv("WOGM_GTG_EAST_EDGE_MASK", bad)
+        with pytest.raises(ValueError):
+            _env_int("WOGM_GTG_EAST_EDGE_MASK", 12)

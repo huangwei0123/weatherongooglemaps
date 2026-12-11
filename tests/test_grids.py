@@ -97,3 +97,34 @@ def test_latlon_dispatch_unchanged(global_field):
     got = grids.sample(global_field, np.array([10.0]), np.array([45.0])) - 273.15
     assert got[0] == pytest.approx(45.0)
     assert not grids.is_projected(make_global_field())
+
+
+# ---------------------------------------------------------------- edge mask (M5c)
+
+
+def _grid_point_lonlat(da, i: np.ndarray, j: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    g = grids.projected_grid(da.attrs)
+    return g.proj(g.x0 + i * g.dx, g.y0 + j * g.dy, inverse=True)
+
+
+@pytest.mark.parametrize("method", ["bilinear", "nearest"])
+def test_edge_mask_east_blanks_last_columns(method):
+    da = make_lcc_field(step=10, value="1.0")  # 180 x 106 cells
+    nx, ny = da.sizes["x"], da.sizes["y"]
+    ii, jj = np.meshgrid(np.arange(nx, dtype=float), np.array([1.0, ny // 2, ny - 2]))
+    lon, lat = _grid_point_lonlat(da, ii, jj)
+    got = grids.sample(da, lon, lat, method, edge_mask={"east": 10})
+    assert np.all(np.isnan(got[:, nx - 10 :]))  # last 10 columns masked
+    assert np.allclose(got[:, : nx - 10], 1.0)  # everything else keeps its value
+    unmasked = grids.sample(da, lon, lat, method)
+    assert np.allclose(unmasked, 1.0)
+
+
+def test_edge_mask_other_sides_and_errors():
+    fi = np.array([0.0, 2.9, 3.0, 50.0, 96.0, 97.1])
+    fj = np.array([50.0, 50.0, 50.0, 0.5, 50.0, 50.0])
+    out = grids.edge_mask_outside(fi, fj, nx=100, ny=100, edge_mask={"west": 3, "east": 3, "south": 1})
+    assert out.tolist() == [True, True, False, True, False, True]
+    assert not grids.edge_mask_outside(fi, fj, 100, 100, {"north": 0}).any()
+    with pytest.raises(ValueError):
+        grids.edge_mask_outside(fi, fj, 100, 100, {"up": 3})

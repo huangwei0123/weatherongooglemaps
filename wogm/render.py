@@ -108,7 +108,7 @@ def empty_png(size: int = TILE_SIZE) -> bytes:
 def render_tile(da: xr.DataArray, layer: Layer, z: int, x: int, y: int, size: int = TILE_SIZE) -> bytes:
     """Render one XYZ tile as RGBA PNG bytes."""
     lon, lat = tile_lonlat(z, x, y, size)
-    values = layer.transform(grids.sample(da, lon, lat, layer.resample))
+    values = layer.transform(grids.sample(da, lon, lat, layer.resample, layer.edge_mask()))
     return encode_png(colorize(values, layer))
 
 

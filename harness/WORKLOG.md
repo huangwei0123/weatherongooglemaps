@@ -327,3 +327,65 @@ Open issues / follow-ups:
 - CI: `tests/test_web_js.py` is skipped on runners without Node 22+ (GitHub's default Node may be 20); add `actions/setup-node` with Node 22 if the JS tests should run in CI
 - Google mode still UNVERIFIED (icon size changed to 16 px there too; no key)
 - PIREP status still shows "AWC limit, newest only" (window splitting is M5c)
+
+## M5c — PIREP window splitting and GTG edge mask (server) — 2026-12-11 — DONE ("> 400" part UNVERIFIED, quiet hours)
+Branch: `reactivate/M5c` (from `reactivate/M5b` @ `be3a936`; nothing committed or pushed)
+Changed files:
+- `wogm/awc.py`: `pirep_windows(now, age)` (fixed :00/:30-aligned windows), `pireps()` fetches each window through the existing `AwcClient.get` (per-endpoint single-flight lock, cache, 20 req/min guard, stale fallback), merges + de-duplicates by `(obsTime, lat, lon, rawOb)`, clips to `[now-age, now]`, newest first; per-entry TTL (`CLOSED_TTL_S` 3600 s for windows ended > 10 min ago, `TTL_S` 300 s otherwise); `metadata.window`, `windows[]` (per-window count/truncated/closed/cached/error), `truncated` (any window hit 400), `incomplete`; warning log for a failed window; `MAX_CACHE_ENTRIES` 64 → 128; `utcnow()` hook for tests
+- `wogm/layers.py`: `Layer.edge_mask_cells` / `edge_mask_sides` / `edge_mask()` / `cache_name()`; `gtg_edr` masks 12 cells on the east edge (`WOGM_GTG_EAST_EDGE_MASK`, 0–200, default 12; evidence in the comment and below); `/api/layers` gains `edge_mask`
+- `wogm/grids.py`: `edge_mask_outside()` (west/east/south/north strips in grid-index space, 1e-6-cell tolerance) and an `edge_mask` argument for `sample` / `sample_projected` (NaN → transparent)
+- `wogm/render.py`: `render_tile` passes `layer.edge_mask()`
+- `wogm/app.py`: tile disk cache dir is `layer.cache_name()` (`gtg_edr@e12`), so tiles rendered without or with another mask are never reused
+- `web/overlays.js`: one line, status shows "(incomplete, some time windows failed)" when `metadata.incomplete`
+- `tests/test_awc.py`: mock AWC answers each `date`/`age` window from the fixture (inclusive ends), wall clock pinned to the fixture time; new tests for window list/URLs (age 2 and 1–6 coverage), closed vs open TTL, recently ended window stays open, merge + de-dup + clip + `metadata.window`, partial truncation (`[False, False, True, False]`, count > 400), partial rate-guard failure (`incomplete`); existing cache/guard/API tests updated to 4 windows
+- `tests/test_grids.py`: synthetic LCC field of ones, east mask 10 → last 10 columns NaN, others 1 (bilinear + nearest); other sides + bad side
+- `tests/test_render.py`: rendered z4/5/5 tile of the synthetic field: masked pixels alpha 0, rest 255; gtg_edr-only mask; `cache_name`; env parsing
+- `tests/test_app.py`: DAFS tile cache path uses `cache_name()`
+- `pyproject.toml`, `uv.lock`: `eccodeslib==2.50.0.34; sys_platform != 'win32'` (CI fix, see below)
+- `harness/PLAN.md`: M5c status + task boxes
+How to run:
+- `uv sync --locked`; `uv run uvicorn wogm.app:app --port 8000`; `curl -s "http://127.0.0.1:8000/api/pireps?bbox=20,-130,55,-60&age=2"`
+- Edge mask width: `WOGM_GTG_EAST_EDGE_MASK=0` (off) … `200`; default 12
+Live AWC checks before coding (generic wogm User-Agent, 6 requests in total, scratch dir outside the repo):
+- `pirep?bbox=20,-130,55,-60&age=0.5&date=20261211_0300` → 200, 65 reports, obsTime 02:30–03:00Z (fractional age accepted)
+- `…&age=1&date=20261211_0300` → 200, 142 reports, 02:00–03:00Z; `…&age=0.5&date=20261211_0230` → 79 reports, 02:00–02:30Z. 65 + 79 = 144 = 142 + 2: both window ends are inclusive, so reports exactly on a boundary appear twice (handled by the de-dup)
+- At 15:12Z: `…&age=0.5&date=20261211_1530` (end in the future) → 200, 25 reports, 15:00–15:07Z, so the open window can use a stable, future end
+- Comparison at 15:20Z: the old single request `…&age=2` → 362 reports (13:20–15:16Z), the same as the windowed result at 15:19Z (362)
+Upstream request count (default view: CONUS, age 2): a cold browser load = **4** AWC requests (open half hour, 2 closed half hours, 1 closed hour). A repeat within 5 min = 0. Steady state: 1 request per 5 min (the open window). Around each :00/:30 rollover: at most 3–4 in that 5 min (new open window, new oldest hour, one refresh of the just-ended window while it is < 10 min old). The guard (20/min) and the per-endpoint single-flight lock are unchanged; `age=6` = 12 windows on a cold load.
+Verification:
+- `uv sync --locked` → `Checked 47 packages` (Windows) → PASS
+- `uv run ruff check .` → `All checks passed!`; `uv run ruff format --check .` → `36 files already formatted` → PASS
+- `uv run pytest -q` → `186 passed` (M5b baseline 173; +13) → PASS
+- `node --test tests/web/*.test.mjs` → `tests 8, pass 8, fail 0` → PASS
+- `curl -s "http://127.0.0.1:8000/api/pireps?bbox=20,-130,55,-60&age=2"` at 15:18:54Z → `window ['2026-12-11T13:18:54Z', '2026-12-11T15:18:54Z']`, `count 362`, `upstream_count 441` (before de-dup/clip), `truncated False`, `incomplete False`; windows 15:00–15:30 (50, open), 14:30–15:00 (92), 14:00–14:30 (111), 13:00–14:00 (188) → 2 h window PASS; **count > 400: UNVERIFIED** (15Z = 07–10 local, quiet; no window was near 400)
+- Two identical requests (5.36 s cold, 0.013 s cached): `grep -c "AWC upstream GET.*pirep" server.log` → `4` (dates 1530/0.5, 1500/0.5, 1430/0.5, 1400/1) → PASS (≤ 4). After a restart, browser load + curl → again 4
+- Tile criterion, `uv run python -c` (z4/5/5, gtg_edr FL340 f001, pixels projected back to grid indices, easternmost 10 columns = `fi > nx-11`):
+  ```
+  2026121023 {'east': 12} px in easternmost 10 cols: 508 max alpha: 0 visible px elsewhere: 619
+  2026121114 {'east': 12} px in easternmost 10 cols: 508 max alpha: 0 visible px elsewhere: 2095
+  ```
+  Through the server (`/tiles/gtg_edr/<run>/1/4/5/5.png?level=FL340`, new `data/tiles/gtg_edr@e12/`): max alpha 0 in the same 508 pixels for both runs → PASS. Before the cache-key change, the server served an old pre-M5c tile from `data/tiles/gtg_edr/` with alpha 255 there, which is why the mask is now in the cache dir name
+- Screenshot `data/m5c.png` (headless Chrome 1400×900, `/?layer=gtg_edr&level=FL340&fhr=1&overlays=pireps&panel=0`, DAFS run 2026-12-11 13Z): PIREP symbols over the whole CONUS plus offshore Atlantic/Caribbean reports; API at that moment `count 368, incomplete False, truncated False`. The 13Z run has no visible eastern band, so the masked strip (36 km) is not distinguishable at z4
+GTG eastern-boundary evidence (share of the column ≥ 0.15 "light"; `interior` = cols 100…nx-101):
+- 2026121018 f001 FL340: col −1…−12 = 38 38 36 32 23 16 12 11 8 5 3 4 %; baseline (cols −20…−40) about 6 %; interior 8.9 %
+- 2026121019 f001 FL340: 41 39 37 33 29 25 20 17 13 10 9 9 %; baseline about 7 %; interior 9.3 %
+- 2026121023 f001 FL340: 38 37 34 31 25 19 13 11 10 9 9 9 %; baseline about 9 %; interior 11.4 %
+- By row quarter the excess sits in rows 528–1056 (mid/north-east), for example 2026121019 rows 528+: col −1 100 %, col −10 41 %, col −20 29 %
+- **Not present** in the current run 2026121114 (fetched today: f001 FL340, f001 FL250, f006 FL340). Edge columns equal the cols −20…−40 level (for example f001 FL340: 22 22 22 21 … vs 17–26 %), driven by real weather in the north-east rows. Not visible either at longer lead times of the older runs (2026121023 f006/f013, 2026121018 f018)
+- Conclusion: the band exists but is intermittent (3 of 4 runs from 2026-12-10, f001). Excess over baseline ends at col −9, −12 and −9, hence a **12-cell** mask (36 km), applied to all fhrs/levels (cheap, and the artefact cannot be predicted per run)
+CI: Linux ecCodes
+- Cause (GitHub Actions run 48810546201, ubuntu-latest: `RuntimeError: Cannot find the ecCodes library`): PyPI `eccodes 2.50.1` ships wheels `cp3xx-win_amd64` (binary bundled) and `py3-none-any` (pure Python, no library), checked via the PyPI JSON API. The binary for Linux/macOS is the separate `eccodeslib` (2.50.0.34, requires `eckitlib==2.5.0.34`; wheels manylinux_2_28 x86_64/aarch64 and macOS 15 arm64/x86_64 for cp311–cp315)
+- Fix: `"eccodeslib==2.50.0.34; sys_platform != 'win32'"` in `[project].dependencies`; `uv lock` → `Added eccodeslib v2.50.0.34`, `Added eckitlib v2.5.0.34`. The lock has `eccodeslib-2.50.0.34-cp312-cp312-manylinux_2_28_x86_64.whl` (+ aarch64, macOS) and the marker `sys_platform != 'win32'`
+- Windows: `uv sync --locked` → OK (eccodeslib not installed); `uv run python -c "import eccodes; print(eccodes.codes_get_api_version())"` → `2.50.1`
+- Linux, proved locally: `docker run --rm -v <repo>:/src:ro ghcr.io/astral-sh/uv:python3.12-bookworm-slim` (repo copied to /w inside the container without `.venv`/`data`/`.git`, so the Windows venv is untouched) → `uv sync --locked` installs `eccodes==2.50.1`, `eccodeslib==2.50.0.34`; `import eccodes` → `x86_64 2.50.0`; `uv run ruff check .` → `All checks passed!`; `uv run pytest -q` → `185 passed, 1 skipped` (skip: Node 22+ not installed in the image) → PASS. The first Linux run of the final tree found 2 failures in the new edge-mask grid test (PROJ round-off at exact grid points pushed `fi` just above `nx-11`). Fixed with a 1e-6-cell tolerance in `edge_mask_outside`; re-run green
+- GitHub CI itself: UNVERIFIED until the orchestrator pushes this branch
+Deviations from plan:
+- Windows: the plan's "age × 2 half-hour windows, end rounded down" would miss the newest 0–30 min. Instead: open half hour `[F, F+30]` (F = now floored to :00/:30; future end accepted by AWC), `2·age−2` closed half hours, and **one closed hour at the old end**. Full coverage of `[now−age, now]` with still `2·age` requests (4 for 2 h). Pure half hours would need `2·age+1` (5) and break the ≤ 4 criterion. Because AWC returns newest first, if that hour hits 400 the reports lost are its oldest. The flag shows it per window
+- Mask width 12 (measured 9–12) instead of 10, configurable via `WOGM_GTG_EAST_EDGE_MASK`. It is applied as NaN on the sampled pixels whose bilinear stencil touches a masked column (in grid-index space), rather than by editing the field array (no 7.6 MB copy per tile; same result)
+- Extra: tile disk cache dir includes the mask (`gtg_edr@e12`); `metadata.incomplete` + `windows[]`; a one-line front-end status for `incomplete`; `edge_mask` in `/api/layers`
+Open issues / follow-ups:
+- Windows are fetched sequentially under the per-endpoint lock: a cold load takes about 4× one AWC call (5.4 s measured). Once AWC was slow: the browser's first load lost the 14:30–15:00 window to the 10 s timeout and showed 283 instead of about 361 reports, with no log line. Fixed by the new warning log + `incomplete` flag. M8a could fetch windows in parallel (still inside the 20/min guard)
+- `metadata.count > 400` still to be seen on a busy US afternoon (about 18–23Z)
+- The band is intermittent. Re-measure after DAFS changes. IFI was not examined. GTG-N (M4b) keeps 0
+- Old tiles under `data/tiles/gtg_edr/` are orphaned by the new cache dir (safe to delete; M8b pruning will handle such dirs)
+- Documenter: `/api/pireps` `metadata.window` / `windows` / `incomplete`, half-hour window design and request count, `WOGM_GTG_EAST_EDGE_MASK`, `edge_mask` in `/api/layers`, tile cache dir naming, `eccodeslib` on Linux/macOS, test count 186

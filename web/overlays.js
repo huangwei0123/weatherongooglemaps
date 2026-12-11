@@ -218,6 +218,7 @@ export function initOverlays({ adapter, getLevel, params, onChange }) {
       const m = fc.metadata ?? {};
       let text = String(fc.features.length);
       if (m.truncated) text += " (AWC limit, newest only)";
+      if (m.incomplete) text += " (incomplete, some time windows failed)";
       if (m.stale) text += " (stale)";
       status.set(id, text);
     } catch (err) {

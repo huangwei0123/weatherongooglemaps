@@ -249,7 +249,9 @@ def test_dafs_tile_inside_and_outside_domain(client, monkeypatch, tmp_path):
     assert Image.open(io.BytesIO(r_out.content)).getextrema()[3] == (0, 0)
     # one field load for both tiles; the empty tile is cached on disk too
     assert client.calls == [("2026120918", 1, "gtg_edr", "FL340")]
-    assert (tmp_path / "tiles" / "gtg_edr" / "2026120918" / "1" / "FL340" / "4" / "8" / "8.png").exists()
+    gtg_dir = app_module.LAYERS["gtg_edr"].cache_name()  # "gtg_edr@e12": mask is in the cache key
+    assert gtg_dir.startswith("gtg_edr@e")
+    assert (tmp_path / "tiles" / gtg_dir / "2026120918" / "1" / "FL340" / "4" / "8" / "8.png").exists()
 
 
 def test_dafs_load_field_routing(client, monkeypatch, tmp_path):

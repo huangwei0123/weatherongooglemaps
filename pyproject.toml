@@ -8,6 +8,8 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "cfgrib==0.9.15.1",
     "eccodes==2.50.1",
+    # Linux/macOS: the eccodes wheel is pure Python there; the binary library ships in eccodeslib
+    "eccodeslib==2.50.0.34; sys_platform != 'win32'",
     "fastapi==0.166.0",
     "httpx==0.29.0",
     "matplotlib==3.11.2",

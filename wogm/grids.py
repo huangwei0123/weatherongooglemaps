@@ -207,23 +207,75 @@ def projected_sampler(attrs: Mapping[str, Any]):
     return projected_grid(attrs).index
 
 
-def sample_projected(
-    da: xr.DataArray, lon: np.ndarray, lat: np.ndarray, method: str = "bilinear"
+EDGE_SIDES = frozenset({"west", "east", "south", "north"})
+EDGE_EPS = 1e-6
+
+
+def edge_mask_outside(
+    fi: np.ndarray, fj: np.ndarray, nx: int, ny: int, edge_mask: Mapping[str, int]
 ) -> np.ndarray:
+    """True where a sample at fractional indices (fi, fj) touches a masked edge strip.
+
+    ``edge_mask`` maps a side to a number of grid cells: ``{"east": 10}`` masks the columns
+    ``nx-10 .. nx-1``. Any sample whose bilinear stencil reaches into a masked column/row is
+    masked, i.e. ``fi > nx - 1 - cells`` for the east side. Grids have ``jScansPositively = 1``,
+    so row 0 is the south edge. A tolerance of ``EDGE_EPS`` cells absorbs projection round-off
+    (PROJ builds differ by ~1e-9 cells at exact grid points).
+    """
+    fi = np.asarray(fi, dtype=float)
+    fj = np.asarray(fj, dtype=float)
+    out = np.zeros(np.broadcast(fi, fj).shape, dtype=bool)
+    for side, cells in edge_mask.items():
+        if side not in EDGE_SIDES:
+            raise ValueError(f"unknown edge side {side!r}; expected one of {sorted(EDGE_SIDES)}")
+        c = int(cells)
+        if c <= 0:
+            continue
+        if side == "east":
+            out |= fi > nx - 1 - c + EDGE_EPS
+        elif side == "west":
+            out |= fi < c - EDGE_EPS
+        elif side == "north":
+            out |= fj > ny - 1 - c + EDGE_EPS
+        else:  # south
+            out |= fj < c - EDGE_EPS
+    return out
+
+
+def sample_projected(
+    da: xr.DataArray,
+    lon: np.ndarray,
+    lat: np.ndarray,
+    method: str = "bilinear",
+    edge_mask: Mapping[str, int] | None = None,
+) -> np.ndarray:
+    """Sample a projected grid; points outside it, or inside a masked edge strip, are NaN."""
     grid = projected_grid(da.attrs)
     vals = np.asarray(da.transpose("y", "x").values)
     if vals.shape != (grid.ny, grid.nx):
         raise ValueError(f"field shape {vals.shape} does not match grid Ny×Nx {(grid.ny, grid.nx)}")
     fi, fj = grid.index(lon, lat)
-    return (nearest if method == "nearest" else bilinear)(vals, fi, fj)
+    out = (nearest if method == "nearest" else bilinear)(vals, fi, fj)
+    if edge_mask:
+        out[edge_mask_outside(fi, fj, grid.nx, grid.ny, edge_mask)] = np.nan
+    return out
 
 
 def is_projected(da: xr.DataArray) -> bool:
     return da.attrs.get("wogm_grid") == "projected"
 
 
-def sample(da: xr.DataArray, lon: np.ndarray, lat: np.ndarray, method: str = "bilinear") -> np.ndarray:
-    """Sample any supported grid at lon/lat points (picks the sampler from the DataArray)."""
+def sample(
+    da: xr.DataArray,
+    lon: np.ndarray,
+    lat: np.ndarray,
+    method: str = "bilinear",
+    edge_mask: Mapping[str, int] | None = None,
+) -> np.ndarray:
+    """Sample any supported grid at lon/lat points (picks the sampler from the DataArray).
+
+    ``edge_mask`` (projected grids only) blanks strips of grid cells along the grid edges.
+    """
     if is_projected(da):
-        return sample_projected(da, lon, lat, method)
+        return sample_projected(da, lon, lat, method, edge_mask)
     return sample_latlon(da, lon, lat, method)

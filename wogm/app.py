@@ -236,7 +236,8 @@ def tile(
         raise HTTPException(400, str(exc)) from exc
 
     level_dir = level or SURFACE_DIR
-    cache = data_dir() / "tiles" / lyr.name / rid / str(fhr) / level_dir / str(z) / str(x) / f"{y}.png"
+    tile_dir = data_dir() / "tiles" / lyr.cache_name() / rid / str(fhr) / level_dir
+    cache = tile_dir / str(z) / str(x) / f"{y}.png"
     max_age = 600 if run == "latest" else 86400
     headers = {"Cache-Control": f"public, max-age={max_age}", "X-WOGM-Run": rid}
     if cache.exists():

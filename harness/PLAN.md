@@ -125,13 +125,13 @@ Details live in `harness/WORKLOG.md`. Retired numbers: M6-old (merged into M5). 
   - `git grep -n "Planned" -- README.md | grep -i "M5"` prints nothing (after the documenter phase).
 - Out of scope: server changes (M5c), new overlays, a per-hazard G-AIRMET filter.
 
-### M5c — PIREP window splitting and GTG edge mask (server)
+### M5c — PIREP window splitting and GTG edge mask (server) — DONE (generator, 2026-12-11; "> 400" UNVERIFIED in quiet hours; see WORKLOG)
 - Goal: a 2 h CONUS PIREP request is no longer cut at the newest 400 reports, and the DAFS GTG eastern-boundary band no longer shows.
 - Tasks:
-  - [ ] `wogm/awc.py`: `pireps(bbox, age)` fetches `age × 2` half-hour windows with `date=YYYYMMDD_HHMM` (window end, rounded down to :00/:30) and `age` matching the window (verified: `age=1&date=…` returns exactly the hour ending at `date`). If AWC rejects fractional `age`, use 1 h windows. Merge the windows and de-duplicate them by `(obsTime, lat, lon, rawOb)`. Closed windows (end older than 10 min) are cached for 1 h, the open one for 5 min. Keep the 20 upstream/min guard. `metadata.window` = `[start, end]`. Set `truncated` per window, true if any window hit 400.
-  - [ ] `wogm/layers.py`, `wogm/render.py` (or `wogm/grids.py`): add `Layer.edge_mask_cells` (default 0). For `gtg_edr`, set it to 10 on the **east edge only**, applied in grid index space before sampling (NaN → transparent). Document it in a comment citing the round-2 evaluation (45 % ≥ light in col −1 vs 1–4 % inside, at f001 FL340). GTG-N (M4b) showed no such band, so its default stays 0.
-  - [ ] `tests/test_awc.py`: window URLs for `age=2`, merge + de-duplicate across windows, closed-window TTL, `metadata.window`, partial truncation. Use recorded fixtures only.
-  - [ ] `tests/test_render.py` or `tests/test_grids.py`: a synthetic LCC field of ones with `edge_mask_cells=10` gives NaN in the last 10 columns and values elsewhere.
+  - [x] `wogm/awc.py`: `pireps(bbox, age)` fetches `age × 2` half-hour windows with `date=YYYYMMDD_HHMM` (window end, rounded down to :00/:30) and `age` matching the window (verified: `age=1&date=…` returns exactly the hour ending at `date`). If AWC rejects fractional `age`, use 1 h windows. Merge the windows and de-duplicate them by `(obsTime, lat, lon, rawOb)`. Closed windows (end older than 10 min) are cached for 1 h, the open one for 5 min. Keep the 20 upstream/min guard. `metadata.window` = `[start, end]`. Set `truncated` per window, true if any window hit 400.
+  - [x] `wogm/layers.py`, `wogm/render.py` (or `wogm/grids.py`): add `Layer.edge_mask_cells` (default 0). For `gtg_edr`, set it to 10 on the **east edge only**, applied in grid index space before sampling (NaN → transparent). Document it in a comment citing the round-2 evaluation (45 % ≥ light in col −1 vs 1–4 % inside, at f001 FL340). GTG-N (M4b) showed no such band, so its default stays 0.
+  - [x] `tests/test_awc.py`: window URLs for `age=2`, merge + de-duplicate across windows, closed-window TTL, `metadata.window`, partial truncation. Use recorded fixtures only.
+  - [x] `tests/test_render.py` or `tests/test_grids.py`: a synthetic LCC field of ones with `edge_mask_cells=10` gives NaN in the last 10 columns and values elsewhere.
 - Acceptance criteria:
   - `curl -s "http://127.0.0.1:8000/api/pireps?bbox=20,-130,55,-60&age=2"` returns `metadata.window` spanning 2 h, and `metadata.count` > 400 on a busy US afternoon. In quiet hours, record the count and mark the "> 400" part UNVERIFIED.
   - The server log shows ≤ 4 `AWC upstream GET …pirep` lines for two identical requests within 5 min.
