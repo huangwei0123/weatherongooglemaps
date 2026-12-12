@@ -1,3 +1,163 @@
+# Evaluation (round 3, 2026-12-11)
+
+Scope: branch `reactivate/M6` at `d2dcd9b` (pushed; delivers M5b, M5c, M8a, M8b, M6), plus the uncommitted M6 docs (README, CHANGELOG, `docs/*`, new `docs/EMBEDDING.md`, `docs/img/embed-maplibre.png`), evaluated as they are in the working tree.
+Clock: the checks ran around 2026-12-12 01:20–02:10 UTC (still 2026-12-11 in US time zones). Web sources were checked on **2026-12-11/12**. "Live" means HTTP 200 from `curl -L` with User-Agent `wogm/0.1 (aviation weather tile viewer)`. Rows marked "(round 2)" were only re-probed for liveness.
+
+## Verdict
+
+**Worth continuing, for the same narrow audience:** developers, self-hosters and aviation-weather researchers who want NOAA hazard grids as standard web-map tiles. The build is solid. A fresh clone of the pushed branch passes everything, CI is green on both OSes, and the README quick start and `docs/EMBEDDING.md` work as written (MapLibre, OpenLayers and Leaflet cross-origin in headless Chrome).
+**The differentiator is now narrower than in round 2.** `gm2211/turbol` (public, Scala, **no licence**) has served NOMADS **GTG-N and GTG v4 as PNG tiles** since 2026-10-07 inside a Turbli-style app, and is starting PIREP calibration work. What is still unique to wogm: **IFI icing as tiles**, an **open (MIT) self-hostable server**, and a **documented embedding API** (TileJSON 3.0.0, opt-in CORS, examples).
+**Biggest gaps for public hosting** (the user's goal; none is a blocker for a small demo): (1) one client can use up the global AWC guard with 2–3 `/api/pireps` calls, and everyone then gets 503 **without `Retry-After`**; (2) a local GFS manifest pins "latest" to a stale run (verified: 39 h old, current run 404); (3) uvicorn's proxy headers act alongside `WOGM_TRUST_PROXY`, and one client's default cold-load allowance can use the whole NOMADS budget. A small **M8c** should go **before M4b**. M7 must drop GTG-N from PIREP scoring, because GTG-N assimilates PIREPs.
+
+## Similar products
+
+All URLs were checked on 2026-12-11/12. Legend: Y = yes (sourced), – = not offered / not found, ? = not verified, P = planned.
+
+### A. Turbulence/icing delivered as tiles or a grid API (the differentiator question)
+
+| Product (live?) | Audience | Turb | Ice | Delivery | Open / price | What changed since round 2 | Sources |
+|---|---|---|---|---|---|---|---|
+| **`gm2211/turbol`** (live; **new**) | Passengers (Turbli clone), hobby | Y: **GTG-N nowcast + GTG v4 f001–f018, 12 levels, from NOMADS** | – | **PNG tiles** at `GET /api/turbulence/tiles/...png` plus a point API, behind its own Scala backend and front-end (live ADS-B traffic coloured by turbulence). No TileJSON or CORS documented. Render free-tier deploy | Public repo, **no licence** (all rights reserved), 0 stars; pushed 2026-12-11; PIREP calibration research PRs #140–#142 | New: PR #19 "Live flight map with GTG-N turbulence overlay", merged 2026-10-07 | https://github.com/gm2211/turbol , https://github.com/gm2211/turbol/pull/19 |
+| **Jetcalm** (`JuicyPasta/jetcalm-data`, live) | Passengers | Y (global 0.5°, WAFS + GFS Ellrod) | – (CB extent only) | Custom one-byte global grid ("Jetcalm tile format v1": manifest + step files), **not XYZ/PNG/TileJSON** | MIT; automated PIREP verification every 6 h | Unchanged in substance; pushed 2026-12-12 | https://github.com/JuicyPasta/jetcalm-data , https://github.com/JuicyPasta/jetcalm-data/blob/main/FORMAT.md |
+| **NOMADS GTG-N** (live) | Devs | Y (EDR, 51 levels, every 15 min) | – | Raw GRIB2 only, about 31 MB/file, jpeg2000 + bitmap | Free | Official since **2026-06-29** (SCN 26-46). **GTGN assimilates PIREPs, in-situ EDR, NTDA radar EDR, lightning and METARs** | https://www.weather.gov/media/notification/pdf_2026/scn26-46_gtgn_implementation.pdf , https://nomads.ncep.noaa.gov/pub/data/nccf/com/gtgn/prod/ |
+| **NOMADS DAFS GTG v4 / IFI v2** (live) | Devs | Y | Y | Raw GRIB2 + idx | Free | Unchanged | https://nomads.ncep.noaa.gov/pub/data/nccf/com/dafs/prod/ |
+| NOAA ArcGIS `aviation/awc_aviation_weather` (live) | GIS devs | PIREP points only | PIREP points only | WMS / export / GeoJSON. Layers: PIREPs, CONUS + intl SIGMET, G-AIRMET, CWA, TCF, METAR/TAF, ARTCC. **Still no GTG/IFI**; the `aviation` folder holds only this service | Free | Unchanged (raster tree gained only a `Utilities` folder) | https://mapservices.weather.noaa.gov/vector/rest/services/aviation/awc_aviation_weather/MapServer , https://mapservices.weather.noaa.gov/raster/rest/services |
+| The Weather Company GTG3 Tiler (live) | Enterprise | Y (global 13 km) | – (other packages) | 256×256 tiles + GeoJSON Featurizer | Commercial | Unchanged | https://developer.weather.com/docs/openapi/gtg3-turbulence-forecast-2-0 |
+| GribStream DAFS GTG (live) | Devs | Y | – | JSON data API, 3-day archive | Unclear (round 2) | Unchanged | https://gribstream.com/models/dafsgtg |
+| Meteomatics, Tomorrow.io WAFS (live) | Enterprise | Y | Y | API / premium layers (tiles unverified) | Commercial | (round 2) | https://www.meteomatics.com/en/aviation-industry/ , https://support.tomorrow.io/hc/en-us/articles/16463183817876-WAFS-Data-Aviation-Premium-Layer |
+| Xweather, OpenWeatherMap, MapTiler Weather, Google Weather maps (all live) | Web devs | – | – | XYZ tiles / SDK, no aviation hazard layers | Free tiers / paid | (round 2) | https://www.xweather.com/docs/maps/layers , https://openweathermap.org/api/weather-map-2 , https://docs.maptiler.com/sdk-js/modules/weather/ , https://developers.google.com/maps/documentation/weather/weather-map |
+
+### B. Viewers (general and aviation)
+
+| Product (live?) | Audience | Turb / Ice | Data | Pricing | Change since round 2 | Sources |
+|---|---|---|---|---|---|---|
+| **AWC GFA** (live) | US pilots | Y / Y, **plus GTGN 15-min nowcast** at `gfa/#obs` (display) | NWS | Free | GTGN display launched (NWS news, "July 30"; SCN effective 2026-06-29). No tile/WMS access announced, "raw data in GRIB2 on NOMADS" only | https://aviationweather.gov/gfa/ , https://weather.gov/news/260803-gtgn |
+| Windy "Flight dangers" (live) | Public, GA | Y / Y (ECMWF 9 km, FL-range slider, max in range) | ECMWF; RRFS added for North America | Free layer | Nothing new found beyond round 2 | https://www.windy.com/articles/43928 , https://www.windy.com/articles/43927 |
+| ForeFlight (live; web planner `plan.foreflight.com` 200) | Pilots | Y / Y on NOAA DAFS 3 km (US) | DAFS + vendor | Essential plan and up | Unchanged | https://foreflight.com/enhancements/enhanced-us-icing-turbulence-map-layers |
+| Turbli (live) | Passengers | Y / – (NOAA + Met Office GTG, every 6 h) | GTG, UKMO | Free + Turbli+ | No new feature found | https://turbli.com/maps/interactive-turbulence-map/ |
+| Flightradar24 (live) | Enthusiasts, business | Y / Y | ? | Business tier (round 2) | – | https://www.flightradar24.com/blog/inside-flightradar24/new-icing-and-turbulence-forecast-layers-now-available-on-flightradar24-com/ |
+| SkyVector, Garmin Pilot web `fly.garmin.com` (live) | GA pilots | – / ? | FAA/NWS | Free / paid | No turbulence/icing news found | https://skyvector.com/ , https://fly.garmin.com/ |
+| HeyTurbulence (`heyturbulence.com` live; repo `panshulbh16/heyturbulence-site`, **new**) | Passengers | Route turbulence | ? | ? | New passenger site; no data/API details found | https://heyturbulence.com/ , https://github.com/panshulbh16/heyturbulence-site |
+| Ventusky, Zoom Earth, nullschool, RainViewer (live) | Public | – | – | – | (round 2) | https://www.ventusky.com/ , https://zoom.earth/ , https://earth.nullschool.net/ , https://www.rainviewer.com/api.html |
+| SkyPath (live) | Airlines | Y / – | ADS-B/EDR | ? | (round 2) | https://skypath.io/ |
+
+### C. Open source (GitHub search 2026-12-12: "gtg turbulence", "dafs gtg", "turbulence tiles", "icing tiles", "aviation weather tiles", "tilejson weather", "gtgn nowcast", "ifi icing", "turbulence forecast", "pirep", "clear air turbulence")
+
+New hits: `gm2211/turbol` (above, found via web search, not GitHub search) and `Ox29Ba/serenair-meteo` (GFS turbulence-proxy tiles, round 2). Everything else is ML student projects, METAR/SIGMET viewers or LiveSectional LED maps. **No open project serves DAFS IFI icing as tiles, and none publishes TileJSON for any aviation-hazard layer.**
+
+### This project
+
+| Product | Turb | Ice | Adv./PIREP | Delivery | Hosting safety | OSS |
+|---|---|---|---|---|---|---|
+| **wogm `reactivate/M6` @ d2dcd9b** | DAFS GTG v4 EDR FL010–450, f000–018 | **DAFS IFI prob + severity FL010–300** | PIREP (half-hour windows), SIGMET, intl SIGMET, G-AIRMET GeoJSON | XYZ PNG z0–7, **TileJSON 3.0.0**, opt-in CORS, MapLibre/OL/Leaflet examples (SRI-pinned) | Run window, NOMADS/AWS/AWC budgets, single-flight, disk caps, per-client buckets, gzip, basic headers | MIT |
+
+## Differentiation
+
+**How unique is "embeddable NOAA aviation-hazard tiles" today? Honest answer: partly.**
+- *Turbulence tiles from NOMADS GTG/GTG-N are no longer unique.* turbol does it (with GTG-N, which wogm has only planned). But turbol has no licence, it is an app rather than a tile API, and it documents no TileJSON or CORS. For a developer who wants to *embed* GTG legally, wogm is still the only open option found.
+- *IFI icing tiles: still unique.* No free product, open project or NOAA service tiles IFI (turbol, Jetcalm and TWC GTG3 are turbulence-only; NOAA ArcGIS has no IFI layer).
+- *TileJSON + CORS + copy-paste examples: unique in this niche*, but cheap to copy. It is a convenience, not a moat.
+- *GTG-N (M4b):* AWC now shows GTGN in the GFA, and turbol tiles it. Adding it is catch-up for completeness, not a differentiator.
+- *Verification (M7):* Jetcalm publishes scores for its own product, and turbol is starting PIREP calibration. Open **DAFS GTG and IFI** vs PIREP scores are still not published by anyone. **GTG-N must not be scored against PIREPs**, because SCN 26-46 says GTGN assimilates PIREPs; at most use it as an "analysis" reference.
+
+**Already free elsewhere (duplicated here):** PIREP/SIGMET/G-AIRMET overlays (NOAA ArcGIS WMS/GeoJSON, AWC GFA); turbulence/icing display (GFA incl. GTGN, Windy Flight dangers, ForeFlight, Turbli, Flightradar24); 2 m temperature (everyone).
+
+**Where it can win:** open, self-hosted, MIT **icing + turbulence tiles with a standard embedding contract**, plus honest open verification of DAFS GTG/IFI. **Where it can't:** consumer UX (Windy), passenger apps (Turbli, Jetcalm, turbol), authoritative briefing (AWC, ForeFlight), global coverage.
+
+**Recommendation:** keep going. Lead the pitch with **icing**, which is the uniquely open piece. Make the hosted demo robust (M8c), then M7 (DAFS GTG + IFI only), and treat M4b as a parity feature.
+
+## Build check
+
+Machine: Windows 11, uv 0.13.13, Node 26.13.1, git 2.56.1, Chrome (headless, SwiftShader). Fresh clone of `origin/reactivate/M6` into `scratchpad/r3/wogm` (HEAD `d2dcd9b`, equal to the remote ref). Processes I started, all stopped by PID with `taskkill /T`: API server PIDs 33196 (defaults), 43612 (hardened config), 22332 (CORS + small cold bucket); static server PID 24572 (port 8002); Chrome PID 41756 (port 9333). Afterwards no listener remained on 8000/8002/9333. The real `data/` was only read (`ls`, `stat`) and copied twice into the scratchpad (`datacopy`, `prunecopy`); all pruning ran on `prunecopy`.
+
+| # | Step | Result | Evidence |
+|---|---|---|---|
+| 1 | Clone + `uv sync --locked` | PASS | clone at `d2dcd9b`; sync installed 47 packages in 17.6 s (uvicorn 0.56.0, xarray 2026.12.0) |
+| 2 | `ruff check .` / `ruff format --check .` | PASS | `All checks passed!` / `41 files already formatted` |
+| 3 | `uv run --offline pytest -q` with `HTTP(S)_PROXY=http://127.0.0.1:9` | PASS | `315 passed, 3 skipped in 24.95s` (matches README) |
+| 4 | Node tests | PASS | `node --test tests/web/` → `tests 16, pass 16, fail 0` |
+| 5 | CI | PASS | `gh run view 48897927833`: success; windows-latest + ubuntu-latest success; headSha `d2dcd9b…` |
+| 6 | README `uv run uvicorn wogm.app:app --port 8000` (empty data dir) | PASS | startup logs `CORS off …` and `TileJSON tile URLs use the request's scheme and Host header …` |
+| 7 | README HTTP API block | PASS (note) | `/api/layers`: t2m (fhrs 0–48), gtg_edr 45 levels `edge_mask {"east":12}`, ifi_* 30 levels f1–18. `/api/runs/latest?source=dafs` → `2026121200` in **11.65 s cold** (discovery); gfs → `2026121118` 0.40 s. Tile `1/4/3/5 FL340` → 200 PNG 256×256 alpha (0,255), 0.83 s. TileJSON exactly as documented (run `2026121200`). `/api/pireps … fl=FL340` → 200, 4 windows, upstream 307 → 33 after the FL filter. `/api/advisories?type=isigmet` → 127 features |
+| 8 | README example pages (same origin, CDP 1400×900) | PASS | `?layer=gtg_edr&level=FL340&fhr=1&overlays=pireps,sigmet&flfilter=1`: 28 tiles 200, panel "Run 2026-12-12 00Z · Valid Sat 2026-12-12 01:00 UTC", "PIREPs 35 · SIGMET 4", legend and attribution visible, no JS exceptions (only the config stub warning and `favicon.ico` 404). `ifi_sev … gairmet`, `t2m&fhr=24&panel=0` (panel collapsed) and `/examples/maplibre.html`: all 200, no exceptions |
+| 9 | EMBEDDING.md cross-origin (API with `WOGM_CORS_ORIGINS=http://127.0.0.1:8002`; `python -m http.server 8002 --bind 127.0.0.1 -d web/examples`) | PASS | maplibre: TileJSON 200, 12 tiles 200, 0 CORS failures, status "…run 2026121200 … 4 SIGMET polygon(s)…", screenshot shows GTG FL340 and SIGMET polygons. openlayers: 20 tiles; leaflet: 12 tiles; `openlayers…&layer=ifi_prob&level=FL100&fhr=3`: "Icing probability (IFI) at FL100, +3 h" |
+| 10 | Known issue: example `?layer=t2m` without `&fhr=` | CONFIRMED (documented, misleading) | maplibre: TileJSON **404**, **30 tile 404s**. Status line says "TileJSON not readable (HTTP 404); **CORS off for this origin?**", which is the wrong diagnosis. EMBEDDING.md warns about it; the code still defaults `fhr=1` for every layer |
+| 11 | Abuse probes (huge/negative z/x/y, odd levels, run ids, traversal) | PASS | `x=99999999999999999999`, `z=8`, `x=-1`, `7/128/0` → 404 "tile out of range". `FL3400`, `FL0340`, `%00` → 404. `fl340` and `fhr=001` → 200 (normalised). `run=9999999999` → 400 (message leaks a strptime detail: `unconverted data remains: 999`, harmless). `..%2f`, `%2e%2e`, `/examples/../../wogm/app.py`, `/config.local.js` → 404. Non-finite bbox → 400. `type=../pirep` → 400. POST → 405 |
+| 12 | Tile bucket 429 incl. invalid requests | CONFIRMED (by design, documented) | 900 parallel requests for the 404 tile `1/9/0/0` → `{404: 315, 429: 585}`, all 429 with `Retry-After: 1`. A valid tile is 200 again about 1 s later |
+| 13 | Cold-field bucket 429 (`WOGM_COLD_TILE_PER_MIN=3`, on-disk fields, nothing upstream) | PASS | f6, f7, f8 → 200; f9, f10 → **429 `Retry-After: 20`** "too many cold-tile requests"; another client → 200 |
+| 14 | 503 + Retry-After (`WOGM_NOMADS_PER_MIN=6`) | PASS (note) | 5 cold DAFS levels → 503 `Retry-After: 35` "NOMADS request budget (6/min) exhausted"; after it a single request → 200. **The budget was already used up by DAFS latest-run discovery** (HEAD probes) on the cold data copy |
+| 15 | AWC global guard starvation | **FAIL (new finding)** | One client, 3 requests: `/api/pireps?bbox=-90,-180,90,180&age=6` (12 windows) and 2 other bboxes → 20 upstream GETs (the global 20/min guard); 2nd bbox → `200 count 0 incomplete:true`; 3rd → **503**. Then `/api/advisories?type=gairmet` → **503 with no `Retry-After`** `{"detail":"AWC request budget exhausted, retry in a minute…"}`. The per-client AWC bucket (30/min) is larger than the global guard (20/min), and the upstream cost per request depends on the client's bbox and age. The `incomplete` response is sent with `Cache-Control: public, max-age=300` |
+| 16 | uvicorn proxy headers vs `WOGM_TRUST_PROXY=0` | **CONFIRMED (stronger than documented)** | From loopback with `WOGM_TRUST_PROXY=0`, after draining the bucket, `X-Forwarded-For: 203.0.113.8` gave a **fresh bucket** (`{404: 630, 429: 70}`), and the access log shows `203.0.113.8:0`. uvicorn 0.56 `ProxyHeadersMiddleware` (`forwarded_allow_ips` default `127.0.0.1,::1`) walks XFF right-to-left and takes the first untrusted entry. That is safe behind a proxy that **appends** (`$proxy_add_x_forwarded_for`, Caddy), but any loopback client or a pass-through proxy can pick its bucket regardless of `WOGM_TRUST_PROXY`. README says "read from the uvicorn source, not tested"; it is now tested |
+| 17 | `WOGM_PUBLIC_URL` vs spoofed Host | PASS | With `https://tiles.example.org`: `Host: attacker.example` → `tiles` and `wogm:legend` on `https://tiles.example.org/…`. Without it: `attacker.example`, `attacker.example:443`, punycode, `[::1]:8000` are reflected (200, `public, max-age=300`); `evil.example/x`, `a@b`, `:99999` → 400. `X-Forwarded-Proto: https` from loopback switches the scheme; `X-Forwarded-Host` ignored; `X-Forwarded-Proto: javascript`/`ws` ignored |
+| 18 | `WOGM_DOCS=0` | PASS | `/docs`, `/redoc`, `/openapi.json` → 404 |
+| 19 | CORS on/off | PASS | Listed origin → ACAO + `expose-headers: X-WOGM-Run, Retry-After`, also on 404. `http://evil.example`, `null`, `http://127.0.0.1:8002.evil.example`, `HTTP://127.0.0.1:8002` → no ACAO. `/`, `/examples/common.js` → no CORS. Preflight GET → 200; DELETE or `x-api-key` header → 400. **`Vary: Origin` is sent even without an `Origin` header**, so shared caches are safe |
+| 20 | gzip + headers | PASS (gaps) | gzip on `/api/pireps`, `/api/advisories`, `/`, `/main.js`; never on PNG; `nosniff` + `Referrer-Policy` everywhere incl. 404. No CSP, `X-Frame-Options`/`frame-ancestors` or HSTS (proxy job; README says so for CSP/TLS only). `/api/runs/latest` has no `Cache-Control` (documented) |
+| 21 | GFS manifest pins "latest" | **CONFIRMED** | On a scratch copy of the real `data/` (manifest `gfs/2026121012/manifest.json`): `/api/runs/latest?source=gfs` → `2026121012` `"from":"manifest"` while discovery says `2026121118`. `/tiles/t2m/2026121118/…` → **404** "outside the served window (4 newest GFS 0.25° runs: 2026120918..2026121012)". The Leaflet example then labels the 37 h old analysis "Temperature 2 m, +0 h: run 2026121012, valid 2026-12-10T12:00Z". Documented as a caveat in the README |
+| 22 | Prune CLI (scratch copy only) | PASS | `du`: tiles 12.4 MB, grib 54.6 MB. `WOGM_TILE_CACHE_MB=1 WOGM_GRIB_CACHE_MB=5 … prune` → `tiles 12.4 → 0.9 MB (deleted 891 files, 360 out-of-window/stale)`, `grib 54.6 → 4.1 MB (58 files, 20 out-of-window/stale)`; the 35 loose files at the data root (screenshots, JSON) were untouched. Bad env value → `ValueError: WOGM_TILE_CACHE_MB must be an integer, got 'abc'`. (Which runs survived phase 2 reflects mtimes reset by my `cp`, not a bug) |
+| 23 | Secrets | PASS (note) | `git grep` for Google/GitHub/OpenAI key patterns and PEM headers: none at HEAD or in the working tree incl. untracked; no key pattern in `git log -p 139d6e6..HEAD`; no tracked `.env`/`config.local.js`/`.pem`/`.key`; `docs/img/embed-maplibre.png` has no text chunks or user paths. `googlemap.key` is still on disk (ignored, deleted key) |
+| 24 | Docs vs code | PASS (minor) | Test counts (318/316, 315+3, Node 16), CI run id, settings table, status-code table, Cache-Control table and the CORS behaviour all match what I observed. Gaps: README 503 row should name the per-request AWC cost; README "uvicorn … not tested here" (now tested, row 16); EMBEDDING's t2m caveat documents a bug rather than fixing it; DAFS discovery can take about 12 s cold (not mentioned) |
+| 25 | TileJSON validity | PASS (manual) | Required `tilejson`/`tiles` present, `bounds`/`center` well-formed, extra keys namespaced. No test validates against the official 3.0.0 JSON schema (round-2 acceptance said "validates") |
+| 26 | Google Maps mode | **UNVERIFIED** | no key |
+| 27 | Global-lock fix and out-of-domain short-circuit, re-measured live | **NOT RE-MEASURED** | covered by tests and WORKLOG M8a timings; I did not repeat the timing runs |
+
+**Summary (27 rows): 19 PASS (several with notes), 4 known issues CONFIRMED (rows 10, 12, 16, 21), 1 FAIL (row 15, the AWC guard starvation), 1 UNVERIFIED (Google), 1 not re-measured.**
+
+### Round-2 recommendations: status
+
+| # | Round-2 recommendation | Status | Evidence |
+|---|---|---|---|
+| 1 | M5b UX: colours, collapsible panel, valid time, debounce, PIREP cap, edge mask, docs | **Done** ("> 400 PIREPs" still unobserved) | rows 7–8; README features; WORKLOG M5b/M5c |
+| 2 | M8a hardening: per-key locks, domain short-circuit, run window, cache cap, per-client limits, gzip | **Done**, with gaps | rows 12–22. Gaps: AWC global guard starvation (row 15), manifest pin (row 21), proxy-header interplay (row 16), cold allowance vs NOMADS budget (below) |
+| 3 | M6 embeddable API: CORS, Cache-Control, TileJSON, MapLibre/OL examples | **Done** | rows 9, 17, 19; schema validation not automated (row 25) |
+| 4 | M7 verification of DAFS GTG/IFI | **Not started** (planned) | – |
+| 5 | M4b GTG-N | **Not started** (next in plan) | – |
+| 6 | M4 FL winds/temp | **Not started** | – |
+| 7 | User actions: push, Maps key, delete `googlemap.key` | **Partly**: pushed and CI green; no key; file still on disk | row 5, row 23 |
+
+### Public-hosting readiness, open items
+
+| Open item (from the brief) | Verdict |
+|---|---|
+| uvicorn proxy headers vs `WOGM_TRUST_PROXY` | **Confirmed**: uvicorn already rewrites the client from loopback peers, so two independent rules decide the client address. Safe behind an appending local proxy; unsafe for loopback clients and pass-through proxies. In containers (M8) the peer is a bridge IP, uvicorn will not rewrite, and only `WOGM_TRUST_PROXY` applies |
+| Routes without per-client limits | **Confirmed** as documented (`/api/layers`, legends, `/api/runs/latest`, static, docs, preflights). Low risk: no upstream I/O except discovery (cached, budgeted) |
+| 503 without `Retry-After` | **Confirmed** for the AWC guard (row 15) and "latest unknown". The AWC case is reachable by one client in seconds |
+| 400/404 still charge the tile bucket | **Confirmed, and correct**: it is documented ("valid or not"), and charging invalid requests is the safer choice |
+| GFS manifest pins "latest" | **Confirmed** (row 21) |
+| Example pages break for `?layer=t2m` without `&fhr=` | **Confirmed** (row 10), with a misleading CORS hint |
+| **New:** per-client allowances larger than shared budgets | Default cold allowance 30 loads/min per client vs NOMADS 60 hits/min per process (a DAFS load is an idx GET plus a range GET when the idx is not cached), so one or two clients can push everyone else into 503. Same pattern for AWC (30/min per client vs 20/min global) |
+| **New:** discovery uses NOMADS budget | Cold DAFS discovery took 11.65 s and, with a small budget, used it all up before any field was loaded (row 14) |
+
+## Recommendations for next round (prioritized; each phrased as a candidate milestone)
+
+1. **M8c — Hosting fixes before more layers (small, do first).**
+   - (a) Make the AWC upstream cost independent of the client: always fetch a fixed CONUS (and world, for intl SIGMET) window set upstream, filter bbox/FL locally, and key the cache on window only. Send `Retry-After` on every 503, including the AWC guard and "latest unknown". Do not send `public` caching on `incomplete:true` responses.
+   - (b) One rule for the client address: document or launch with `--no-proxy-headers` (or `--forwarded-allow-ips=""`) so only `WOGM_TRUST_PROXY` decides, or detect and warn at startup. Add a test that a loopback XFF is ignored when `WOGM_TRUST_PROXY=0`.
+   - (c) GFS "latest": prefer discovery when it is newer than the manifest, or ignore manifests older than one cycle.
+   - (d) Cap per-client cold loads below the shared budget (for example 10/min), or reserve budget headroom for discovery.
+   - (e) Example pages: default `fhr` to the layer's first hour from `/api/layers` or TileJSON (omit `fhr`), and report HTTP errors as such, not as "CORS off?".
+   - (f) Add `frame-ancestors`/`X-Frame-Options` for the front-end.
+   - Acceptance: re-run rows 15, 16, 21 and 10 of this table. Expect `/api/advisories` 200 after 10 distinct-bbox PIREP calls, a loopback XFF that does not change the bucket, GFS latest = discovery, `?layer=t2m` loading tiles, and every 503 carrying `Retry-After`.
+2. **M7 (re-scoped) — Open verification of DAFS GTG and IFI against PIREPs.** Unchanged otherwise, but **exclude GTG-N from PIREP scoring** (SCN 26-46: GTGN assimilates PIREPs), or report it only as a dependent "analysis agreement" figure with that caveat. This is still the one thing nobody publishes openly, for IFI and DAFS GTG alike. Benchmark wording against Jetcalm's method, and watch turbol's calibration work.
+3. **M4b — GTG-N layer (parity, not a differentiator).** Still cheap and useful next to PIREPs, but AWC shows GTGN and turbol tiles it. Keep the header-walk design. Note the official facts: 51 levels, 100 ft to 50,000 ft, about 31 MB, jpeg2000 with bitmap. **Order change: M8c → M7 → M4b**, or M4b alongside M7 if M7's spike stalls.
+4. **M8 — Ingest loop, configurable basemap, container.** Needed for a real public demo: the OSM basemap is still the default, and prefetching removes most cold loads, which would make item 1(d) mostly moot. In the container, set `--forwarded-allow-ips` deliberately.
+5. **Positioning (docs, no code):** lead the README pitch with "open IFI icing + GTG turbulence tiles with TileJSON". Acknowledge turbol, Jetcalm and AWC GFA/GTGN in a "related projects" section.
+6. **M4, M7x — keep last.** Wind/temp aloft and the global GFS diagnostic are widely available elsewhere.
+7. **User actions:** optionally a referrer-restricted Maps key to verify Google mode; delete the local `googlemap.key`; decide the hosting target (container vs bare host), which settles item 1(b).
+
+### Could not verify (this round)
+- Google Maps mode (no key). The live re-timing of the M8a lock fix and the out-of-domain short-circuit (tests and WORKLOG only).
+- PIREP counts above 400 per 2 h (quiet hour, 307 upstream in 2 h).
+- turbol's deployed instance and its tile URL scheme, CORS and licence intent (repo only; "no licence" means GitHub's API reports none).
+- HeyTurbulence/FlightNudge details (site live, no data or API documentation found). Whether Turbli or Flightradar24 changed features since round 2 (no announcements found). SkyVector and Garmin turbulence/icing layers.
+- Whether Meteomatics or Tomorrow.io expose turbulence/icing as XYZ tiles; pricing for GribStream and TWC (as round 2).
+- The ADS-B GTG-N upgrade the FAA mentioned (beta Aug–Sep 2026): shipped or not.
+- GitHub search may miss unindexed projects (turbol was found only through web search).
+
+
+---
+
+# Round 2 (2026-12-10, archived)
+
 # Evaluation (round 2, 2026-12-10)
 
 Scope: branch `reactivate/M5` at `df83194` (M2, M2b, M3, M4a, M5), working tree clean. README/docs are current through M4a; M5 is documented only in `harness/WORKLOG.md`.

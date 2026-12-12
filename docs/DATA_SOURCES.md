@@ -13,8 +13,10 @@ mentions it.
 | NOAA/NWS GTG-N nowcast (turbulence, CONUS 3 km, every 15 min, no `.idx`) | `https://nomads.ncep.noaa.gov/pub/data/nccf/com/gtgn/prod/gtgn.YYYYMMDD/HH/gtgn.tHHMMz.3km.grib2` | — | Planned (M4b) |
 | AWC GFA turbulence help (EDR thresholds) | `https://aviationweather.gov/gfa/help/?page=turb` | `wogm/layers.py` (`gtg_edr` bins, cited in a comment) | Reference |
 | GRIB2 code tables 4.2-0-19 and 4.228 (NCEP) | `https://www.nco.ncep.noaa.gov/pmb/docs/grib2/grib2_doc/` | `wogm/layers.py`, `wogm/dafs.py` (parameter numbers, severity codes) | Reference |
-| OpenStreetMap standard tiles | `https://tile.openstreetmap.org/{z}/{x}/{y}.png` | `web/main.js` (Leaflet mode) | Used (default) |
-| Leaflet 1.9.4 via unpkg (SRI-pinned) | `https://unpkg.com/leaflet@1.9.4/dist/` | `web/main.js` | Used (default) |
+| OpenStreetMap standard tiles | `https://tile.openstreetmap.org/{z}/{x}/{y}.png` | `web/main.js` (Leaflet mode), `web/examples/common.js` | Used (default; development use only) |
+| Leaflet 1.9.4 via unpkg (SRI-pinned) | `https://unpkg.com/leaflet@1.9.4/dist/` | `web/main.js`, `web/examples/leaflet.html` | Used (default) |
+| MapLibre GL JS 6.22.0 via unpkg (SRI-pinned) | `https://unpkg.com/maplibre-gl@6.22.0/dist/` | `web/examples/maplibre.html` | Used (example only, M6) |
+| OpenLayers 10.11.0 via unpkg (SRI-pinned) | `https://unpkg.com/ol@10.11.0/` | `web/examples/openlayers.html` | Used (example only, M6) |
 | Google Maps JavaScript API | `https://maps.googleapis.com/maps/api/js` (dynamic `importLibrary` loader, `v=weekly`) | `web/main.js` (Google mode) | Used when configured; **UNVERIFIED in a browser** |
 | AWC Data API: PIREPs, US SIGMETs, international SIGMETs, G-AIRMETs | `https://aviationweather.gov/api/data/{pirep,airsigmet,isigmet,gairmet}?format=json` | `wogm/awc.py` (`/api/pireps`, `/api/advisories`) | Used (M5, M5c) |
 
@@ -133,7 +135,10 @@ Budgets are charged per real HTTP request by an httpx hook, so the GFS/DAFS CLIs
 | NOMADS | Public. Heavy or abusive clients get throttled or blocked; an NCEP notice of 2021 sets 120 hits/min per IP across the NOMADS/FTP hosts (whether that number is still current was not confirmed). | GFS: fallback only. DAFS: one ~1 MB Range request per (run, product, fhr, variable, level), cached on disk. Every request (idx, Range GET, HEAD probe) is charged to a process-wide budget of 60/min (`WOGM_NOMADS_PER_MIN`). User-Agent `wogm/0.1 (aviation weather tile viewer)`. Never fetches whole files. |
 | aviationweather.gov (NWS AWC) | US Government data, public; credit NOAA/NWS AWC, no endorsement implied. API page: 100 requests/min, at most 400 results per response, a custom User-Agent requested, CORS not permitted (hence the server-side proxy). | Attribution "Reports: NOAA/NWS AWC" whenever an overlay is on. User-Agent `wogm/0.1 (aviation weather tile viewer)`. Own guard of 20 upstream requests/min, 5 min / 1 h caches. GFA EDR thresholds cited. |
 | OpenStreetMap | Data under ODbL. Attribution "© OpenStreetMap contributors" is required. The tile usage policy allows light use and forbids heavy or production use of `tile.openstreetmap.org`. | Attribution shown. Switch to a hosted provider or self-hosted tiles before any public deployment (configurable basemap planned M8). |
-| Leaflet | BSD-2-Clause | Loaded from unpkg with Subresource Integrity hashes |
+| Leaflet | BSD-2-Clause | Loaded from unpkg with Subresource Integrity hashes (main front-end and `web/examples/leaflet.html`) |
+| MapLibre GL JS 6.22.0 | BSD-3-Clause | Only in `web/examples/maplibre.html` (M6): unpkg, both ES modules fetched with `integrity`, CSS with SRI. Its attribution control shows "MapLibre" |
+| OpenLayers (`ol`) 10.11.0 | BSD-2-Clause | Only in `web/examples/openlayers.html` (M6): unpkg with SRI |
+| Your embedding pages (M6) | – | Whoever embeds `wogm` tiles must keep the TileJSON `attribution` (NOAA/NWS source + "Not for operational use") visible and follow the basemap's own terms; the example pages' OSM basemap is for development only. See [EMBEDDING](EMBEDDING.md) |
 | Google Maps Platform | Google Maps Platform Terms of Service. Needs a billing-enabled key. Google's logo and attribution must stay visible. Content caching is restricted. Free monthly usage is set per SKU. | Key only in git-ignored `web/config.local.js`. Restrict it by HTTP referrer and to the Maps JavaScript API. |
 
 ## Dead sources from the 2015 system (not used)

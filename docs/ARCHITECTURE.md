@@ -1,10 +1,11 @@
 # Architecture
 
-State as of M8b (commit `2813222`, 2026-12-11). Two gridded sources (GFS, DAFS), four tile
-layers, an AWC proxy for PIREPs and advisories, and the M8a/M8b hardening (run window,
-single-flight loads, upstream budgets, disk caps, per-client limits, gzip, headers). Items
-marked *planned* do not exist in the code yet. Deployment advice: README,
-[Deploying publicly](../README.md#deploying-publicly).
+State as of M6 (commit `d2dcd9b`, 2026-12-11). Two gridded sources (GFS, DAFS), four tile
+layers, an AWC proxy for PIREPs and advisories, the M8a/M8b hardening (run window,
+single-flight loads, upstream budgets, disk caps, per-client limits, gzip, headers) and the M6
+embedding API (TileJSON, opt-in CORS, `Cache-Control`, example pages). Items marked *planned*
+do not exist in the code yet. Deployment advice: README,
+[Deploying publicly](../README.md#deploying-publicly); embedding: [EMBEDDING](EMBEDDING.md).
 
 ## Data flow
 
@@ -31,8 +32,9 @@ flowchart LR
         PRUNE["cache.py Pruner thread<br/>startup · 10 min · 500 new files<br/>caps 2 GiB tiles / 3 GiB GRIB"]
         AWCC["awc.py AwcClient<br/>in-memory cache · single-flight per request<br/>20 req/min guard · stale fallback<br/>PIREP windows (concurrent)"]
         CL["limits.py ClientLimits<br/>per-client buckets: tiles · cold · AWC API"]
+        CORS["OptInCORSMiddleware (outermost)<br/>WOGM_CORS_ORIGINS · GET/HEAD<br/>/tiles /tilejson /api only"]
         MW["middleware<br/>SecurityHeaders (nosniff, Referrer-Policy)<br/>GZip ≥ 1000 B (not PNG)"]
-        APP["app.py (FastAPI)<br/>/api/* · /tiles/* · /config.js · /docs · static web/"]
+        APP["app.py (FastAPI)<br/>/api/* · /tiles/* · /tilejson/* · /config.js · /docs<br/>static web/ incl. /examples/"]
     end
     subgraph Browser
         JS["web/main.js<br/>layer · level · fhr · opacity · legend · panel"]
@@ -40,6 +42,9 @@ flowchart LR
         UT["web/util.js<br/>valid time · debounce · URL helpers"]
         LEAF["Leaflet + OSM<br/>(default)"]
         GOOG["Google Maps ImageMapType + Data<br/>(optional, UNVERIFIED)"]
+    end
+    subgraph Embedder["Other origin (M6)"]
+        EX["web/examples/*.html + common.js<br/>MapLibre · OpenLayers · Leaflet"]
     end
     AWS -- "HEAD idx · GET idx + Range GET" --> GFS
     FILT -- "GET subset" --> GFS
@@ -62,9 +67,10 @@ flowchart LR
     PRUNE -. "deletes" .-> GRIB
     AWCC -- "GeoJSON" --> APP
     CL --> APP
-    APP --> MW
-    MW -- "PNG tiles + JSON" --> JS
-    MW -- "GeoJSON" --> OV
+    APP --> MW --> CORS
+    CORS -- "PNG tiles + JSON" --> JS
+    CORS -- "GeoJSON" --> OV
+    CORS -- "TileJSON · tiles · GeoJSON · legend<br/>(CORS headers if origin listed)" --> EX
     UT --> JS
     OV --> JS
     JS --> LEAF
@@ -186,17 +192,23 @@ deterministic.
   ignored. Fewer than N entries, or a non-IP entry → TCP peer.
 - uvicorn's own proxy-header handling (enabled by default, trusting `127.0.0.1,::1`) already
   replaces `request.client.host` for requests from a local proxy, before `wogm` sees it.
+- `/tilejson` (M6) charges the **tile** bucket, before validation.
 - Not limited per client: `/api/layers`, legends, `/api/runs/latest`, `/config.js`, `/docs`,
-  static files.
+  `/redoc`, `/openapi.json`, static files (`/`, `/examples/*`, `/img/*`, JS/CSS) and CORS
+  preflights (answered by the middleware before any route).
 
-## Middleware and headers (M8b)
+## Middleware and headers (M8b, M6)
+
+Order, outermost first: `OptInCORSMiddleware` → `SecurityHeadersMiddleware` →
+`GZipMiddleware` → routes. CORS is outermost so 404/429/503 responses carry CORS headers too.
 
 | Item | Detail |
 |---|---|
+| `OptInCORSMiddleware` (M6, pure ASGI) | Reads `config.settings.cors_origins` per request. Empty (default) or a path outside `CORS_PATH_PREFIXES` (`/tiles/`, `/tilejson/`, `/api/`) → passes through untouched. Otherwise delegates to Starlette's `CORSMiddleware` with `allow_methods=GET,HEAD`, `allow_headers=()` (safelisted only), `allow_credentials=False`, `expose_headers=X-WOGM-Run, Retry-After`, `max_age=600`. A preflight for another method or a non-safelisted header → 400. Details: [EMBEDDING](EMBEDDING.md#cors-opt-in) |
 | `SecurityHeadersMiddleware` (pure ASGI) | `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin` on every HTTP response, incl. static files and errors (set only if not already present) |
 | `GZipMiddleware(minimum_size=1000, compresslevel=6)` | Starlette's; compresses JSON/JS/CSS/HTML ≥ 1000 bytes when the client sends `Accept-Encoding: gzip`; skips `image/png` by content type |
 | API docs | `/docs`, `/redoc`, `/openapi.json` are app routes (FastAPI's built-ins are disabled) that answer 404 when `WOGM_DOCS=0` |
-| CSP, CORS, HSTS | Not set. CORS is *planned* (M6, opt-in); CSP later with hosting; HSTS belongs in the TLS proxy |
+| CSP, HSTS | Not set. CSP later with hosting (the MapLibre example then needs `blob:` for scripts/workers); HSTS belongs in the TLS proxy |
 
 ## AWC client (`wogm/awc.py`)
 
@@ -246,26 +258,40 @@ busy afternoons. `pireps(bbox, age)` splits `[now − age, now]` into fixed wind
 | `GET /api/layers/{name}/legend` | `{name, title, units, type: "continuous"\|"bins", stops: [{value, color, label?}], transparent_below?}`. 404 for an unknown layer |
 | `GET /api/runs/latest?source=gfs\|dafs` | `{source, run, fhrs, from: "manifest"\|"discovery"\|"cache"}`. Default source `gfs`, 404 for an unknown source |
 | `GET /tiles/{layer}/{run}/{fhr}/{z}/{x}/{y}.png[?level=FLnnn]` | 256×256 RGBA PNG |
+| `GET /tilejson/{layer}.json?level=&fhr=&run=latest` | TileJSON 3.0.0 (M6): one absolute tile URL with the resolved run, `bounds`, `center` (regional), `wogm:*` fields; `X-WOGM-Run`. Defaults: layer default level, first fhr. Fields and errors: [EMBEDDING](EMBEDDING.md#tilejson) |
 | `GET /api/pireps?bbox=&age=&fl=` | PIREP/AIREP points. `bbox` `minLat,minLon,maxLat,maxLon` (AWC order, default `20,-130,55,-60`, rounded outward to whole degrees, must satisfy −90 ≤ minLat < maxLat ≤ 90, −180 ≤ minLon < maxLon ≤ 180); `age` 1–6 h (default 2); `fl` `FL340`/`340` (0–600), filters after the cache to reports whose FL or reported turbulence/icing layer is within ±2000 ft (`metadata.fl_filter`) |
 | `GET /api/advisories?type=sigmet\|isigmet\|gairmet` | US SIGMETs (`airsigmet`; base/top FL from feet), international SIGMETs (`AREAS` → MultiPolygon), G-AIRMETs (`LINE` → LineString, `FZL`/`SFC` levels). Default `sigmet` |
 | `GET /config.js` | `web/config.local.js` if present, otherwise a stub (`no-store`) |
 | `GET /docs`, `/redoc`, `/openapi.json` | FastAPI's generated API docs; 404 with `WOGM_DOCS=0` |
-| `GET /` and other paths | Static files from `web/` |
+| `GET /` and other paths | Static files from `web/`, incl. the embedding examples at `/examples/*.html` |
 
 ### Status codes
 
 | Code | Meaning | Raised by |
 |---|---|---|
-| 400 | Malformed request | Unknown tile layer; bad `run` format or cycle; `level` on a surface layer; bad `bbox`/`fl`; `age` outside 1–6; unknown advisory `type` |
-| 404 | Not available here | Tile `z/x/y` out of range; `fhr`/level not offered; run outside the served window; run missing upstream (`RunNotFound`); unknown legend layer or source; docs routes with `WOGM_DOCS=0` |
+| 400 | Malformed request | Unknown tile layer (`/tiles`); malformed `Host` header on `/tilejson` without `WOGM_PUBLIC_URL`; CORS preflight for a method other than GET/HEAD or a non-safelisted header; bad `run` format or cycle; `level` on a surface layer; bad `bbox`/`fl`; `age` outside 1–6; unknown advisory `type` |
+| 404 | Not available here | Unknown layer (`/tilejson`); tile `z/x/y` out of range; `fhr`/level not offered; run outside the served window; run missing upstream (`RunNotFound`); unknown legend layer or source; docs routes with `WOGM_DOCS=0` |
 | 422 | FastAPI validation | Non-integer path/query values (e.g. `age=1.5`) |
-| 429 | This client is over its limit | `limits.ClientLimited` (tile, cold-tile or AWC API bucket); `Retry-After`; nothing was sent upstream |
+| 429 | This client is over its limit | `limits.ClientLimited` (tile bucket incl. `/tilejson`, cold-tile or AWC API bucket); `Retry-After`; nothing was sent upstream |
 | 502 | Upstream failed | Field download/decode error; AWC error without a stale copy |
 | 503 | Server-wide shortage | `limits.UpstreamBusy` (NOMADS/AWS budget, download slot): `Retry-After`. AWC guard exhausted without a stale copy, or latest run unknown with nothing cached: **no** `Retry-After` |
 
 The 429/503 bodies are `{"detail": "rate limit: … retry in N s"}` and
-`{"detail": "upstream busy: … retry in N s"}`. No `Cache-Control` header is set on the JSON
-endpoints yet (*planned* M6).
+`{"detail": "upstream busy: … retry in N s"}`.
+
+### Cache-Control (M6)
+
+| Response | `Cache-Control` | Constant |
+|---|---|---|
+| `/tiles/…` `latest` / explicit run | `public, max-age=600` / `86400` | inline in `app.tile` |
+| `/tilejson/…` `latest` / explicit run | `public, max-age=300` / `3600` | `CACHE_TILEJSON_LATEST`, `CACHE_TILEJSON_RUN` |
+| `/api/layers`, `/api/layers/{name}/legend` | `public, max-age=3600` | `CACHE_METADATA` |
+| `/api/pireps`, `/api/advisories` (success only) | `public, max-age=300` | `CACHE_AWC` |
+| `/config.js` | `no-store` | – |
+| `/api/runs/latest`, static files, docs, every error | none | – |
+
+A `latest` TileJSON names a concrete run, which stays in the served window for hours, so 5 min
+is safe.
 
 PIREP feature properties: `kind`, `report_type`, `obs_time`, `fl`, `fl_type`, `aircraft`,
 `turb_intensity`/`type`/`freq`/`base`/`top`/`category`, `ice_intensity`/`type`/`base`/`top`/`category`,
@@ -298,6 +324,9 @@ PIREP feature properties: `kind`, `report_type`, `obs_time`, `fl`, `fl_type`, `a
 
 - The front-end requests tiles with the explicit run id from `/api/runs/latest`
   (one run per page load per source). `latest` URLs still work.
+- `/tilejson/{layer}.json` (M6) returns the same template with the run already resolved,
+  e.g. `http://127.0.0.1:8000/tiles/gtg_edr/2026121122/1/{z}/{x}/{y}.png?level=FL340`. Its base
+  is `WOGM_PUBLIC_URL`, else the request scheme + validated `Host` header + ASGI `root_path`.
 - The legacy system used **TMS** rows (y flipped: `2^z - 1 - y`) and file names
   like `<product>_tile_x_<x>_y_<y>_z_<z>.png`. The new scheme does not.
 - Leaflet upscales the overlay beyond z7 (`maxNativeZoom: 7`; basemap to z12). The Google
@@ -364,7 +393,8 @@ see the complete table in the README, [Configuration](../README.md#configuration
 `WOGM_NOMADS_PER_MIN`, `WOGM_AWS_PER_MIN`, `WOGM_MAX_CONCURRENT_DOWNLOADS`,
 `WOGM_GTG_EAST_EDGE_MASK`, `WOGM_TILE_CACHE_MB`, `WOGM_GRIB_CACHE_MB`,
 `WOGM_TILE_RATE_PER_MIN`, `WOGM_TILE_BURST`, `WOGM_COLD_TILE_PER_MIN`,
-`WOGM_API_RATE_PER_MIN`, `WOGM_TRUST_PROXY`, `WOGM_DOCS`. No `.env` file is read
+`WOGM_API_RATE_PER_MIN`, `WOGM_TRUST_PROXY`, `WOGM_DOCS`, `WOGM_CORS_ORIGINS` (M6,
+`parse_cors_origins`), `WOGM_PUBLIC_URL` (M6, `parse_public_url`). No `.env` file is read
 (`.env.example` *planned* M8). Tests override `config.settings` with `Settings(...)` or
 `config.from_env({...})`, so code reads `config.settings.<name>` at call time.
 
@@ -381,6 +411,9 @@ Other settings (code constants and the browser config):
 | `LATEST_TTL_S = 600` | `wogm/app.py` | 600 s | Latest-run discovery cache per source |
 | `FIELD_CACHE_BYTES` | `wogm/app.py` | 200 MiB | In-memory field cache bound |
 | `GZIP_MIN_BYTES`, `SECURITY_HEADERS` | `wogm/app.py` | 1000, nosniff + Referrer-Policy | Middleware |
+| `CORS_PATH_PREFIXES`, `CORS_METHODS`, `CORS_EXPOSE_HEADERS`, `CORS_MAX_AGE_S` | `wogm/app.py` | `/tiles/`, `/tilejson/`, `/api/`; GET, HEAD; `X-WOGM-Run`, `Retry-After`; 600 s | CORS scope when `WOGM_CORS_ORIGINS` is set |
+| `CACHE_AWC`, `CACHE_METADATA`, `CACHE_TILEJSON_LATEST`, `CACHE_TILEJSON_RUN` | `wogm/app.py` | 300, 3600, 300, 3600 s | `Cache-Control` of JSON responses |
+| `DEFAULTS`, `FALLBACK_API`, `OSM` | `web/examples/common.js` | `gtg_edr` FL340 f1; `http://127.0.0.1:8000`; OSM tiles | Example pages (basemap dev-only) |
 | `PRUNE_TARGET`, `PART_GRACE_S`, `DIR_GRACE_S` | `wogm/cache.py` | 0.9, 3600 s, 60 s | Pruning target and grace periods |
 | `MANIFEST_MAX_AGE` | `wogm/sources.py` | 48 h | GFS manifests of older runs are ignored |
 | `GFS_FHRS`, `DAFS_GTG_FHRS`, `DAFS_IFI_FHRS` | `wogm/sources.py` | 0–48:3, 0–18, 1–18 | Forecast hours |
@@ -393,7 +426,8 @@ Other settings (code constants and the browser config):
 | `SLIDER_COMMIT_MS` | `web/main.js` | 250 ms | Forecast slider debounce |
 | Layer definitions | `wogm/layers.py` `LAYERS` | 4 layers | Source, record, levels, fhrs, colours, legend, opacity, attribution, edge mask |
 
-The OSM basemap URL is hard-coded in `web/main.js` (configurable basemap *planned* M8).
+The OSM basemap URL is hard-coded in `web/main.js` and `web/examples/common.js` (configurable
+basemap *planned* M8).
 
 ### GFS manifest caveat
 
@@ -408,17 +442,17 @@ return to discovery. Preferring discovery when it is newer is a follow-up for M8
 
 | Module | Key functions |
 |---|---|
-| `wogm/config.py` | `Settings` (frozen, `keep_runs(source)`), `env_int`, `env_bool`, `from_env`, `settings` |
+| `wogm/config.py` | `Settings` (frozen, `keep_runs(source)`), `env_int`, `env_bool`, `valid_host`, `parse_cors_origins`, `parse_public_url`, `from_env`, `describe` (startup log lines), `settings` |
 | `wogm/limits.py` | `KeyedLocks`, `UpstreamBudget`, `UpstreamBusy`, `DownloadSlots`, `ClientLimiter`, `ClientLimits`, `ClientLimited`, `client_ip`, `NOMADS`/`AWS`/`DOWNLOADS`/`CLIENTS`, `reset`, `budget_for_host`, `charge_request`, `EVENT_HOOKS` |
 | `wogm/cache.py` | `scan_tiles`, `scan_grib`, `cache_sizes`, `windows`, `prune_tiles`, `prune_grib`, `prune`, `PruneResult`, `Pruner`, CLI `main` (`prune`, `du`) |
 | `wogm/gfs.py` | `DATA_DIR`, `latest_run`, `parse_idx`/`IdxEntry`, `find_entry`, `fetch_field`, `open_field`, `RunNotFound`, `parse_fhrs`, manifest helpers, `local_runs`, CLI `main` |
 | `wogm/dafs.py` | `PRODUCTS`, `VAR_ALIASES`, `grib_url`/`idx_url`, `latest_run`, `latest_complete_run`, `fl_to_level_m`, `find_level`, `find_column`, `fetch_field`, `open_field`, `local_runs`, CLI `main` |
 | `wogm/awc.py` | `AwcClient` (`get`, cache, guard, single-flight), `client`, `parse_bbox`, `parse_fl`, `pirep_windows`, `pireps`, `advisories`, normalisers, `to_feature_collection`, `overlaps_fl`/`filter_fl`, `AwcError`, `AwcRateLimited` |
 | `wogm/sources.py` | `Source` (`validate_run`, `allowed_runs`, `latest_run`, `manifest_run`, `local_runs`), `SOURCES` (`gfs`, `dafs`) |
-| `wogm/grids.py` | `bilinear`, `nearest`, `sample_latlon`, `ProjectedGrid`, `projected_grid`, `projected_sampler`, `edge_mask_outside`, `sample_projected`, `sample`, `KNOWN_GRIDS`, `tile_intersects_grid`, `matches_known_grid` |
+| `wogm/grids.py` | `bilinear`, `nearest`, `sample_latlon`, `ProjectedGrid`, `projected_grid`, `projected_sampler`, `edge_mask_outside`, `sample_projected`, `sample`, `KNOWN_GRIDS`, `grid_border_lonlat` (TileJSON bounds), `tile_intersects_grid`, `matches_known_grid` |
 | `wogm/layers.py` | `Layer` (`edge_mask`, `cache_name`, `to_dict`), `LAYERS`, `legend`, `flight_levels`, transforms, `GTG_EAST_EDGE_MASK_CELLS` |
 | `wogm/render.py` | `tile_bounds`, `tile_lonlat`, `colorize`, `encode_png`, `empty_png` (out-of-domain tiles), `render_tile` |
-| `wogm/app.py` | `SecurityHeadersMiddleware`, `client_id`, `latest_run_info`, `load_field`, `get_field`, `transparent_png`, `layer_grid`, `pruner`, routes above |
+| `wogm/app.py` | `SecurityHeadersMiddleware`, `OptInCORSMiddleware`, `client_id`, `latest_run_info`, `load_field`, `get_field`, `transparent_png`, `layer_grid`, `TileTarget`, `resolve_target` (shared `/tiles` + `/tilejson` validation and run window), `public_base_url`, `layer_bounds`, `tilejson_doc`, `pruner`, routes above |
 
 ## Front-end
 
@@ -431,6 +465,7 @@ Plain ES modules, no build step, no npm.
 | `web/util.js` | Pure helpers without DOM (unit-tested with Node): run/valid-time formatting, `fhrIndexForValid`, `panelCollapsed`, `parseOpacity`, `debounce` |
 | `web/index.html`, `web/style.css` | Panel (collapsible), overlay fieldset, symbol key, legend, disclaimer; narrow-screen layout below 600 px |
 | `web/img/pirep-*.svg` | 8 PIREP icons (4 turbulence, 4 icing), stroke = legend bin colour |
+| `web/examples/` | Stand-alone embedding pages (M6), not used by the main front-end: `maplibre.html`, `openlayers.html`, `leaflet.html`, shared `common.js`. See [EMBEDDING](EMBEDDING.md#example-pages-webexamples) |
 
 Behaviour:
 
@@ -470,6 +505,8 @@ M8a/M8b (above). Still open:
 | No TLS, no auth | Use a TLS reverse proxy; auth not planned |
 | All limits, caches and the pruner are per process | Run one worker; a shared (Redis) limiter is out of scope |
 | No Content-Security-Policy | Later, with the hosting setup |
+| `<img>` tiles can be hot-linked by any site | CORS cannot prevent it; per-client limits apply. No API keys (out of scope) |
+| A `latest` TileJSON kept open for hours points at a run that leaves the window (tiles 404) | Clients should re-read the TileJSON |
 | OSM basemap unsuitable for real traffic | Configurable basemap *planned* M8 |
 | Leaflet does not retry tiles after 429 | Front-end follow-up (WORKLOG M8b) |
 | GFS manifest can pin "latest" for up to 48 h | See [GFS manifest caveat](#gfs-manifest-caveat) |

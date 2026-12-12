@@ -10,8 +10,8 @@ Not for operational use. License: **MIT**.
 
 | Path | What it is |
 |---|---|
-| `wogm/` | Python 3.12 package: GFS fetch (`gfs.py`), NOAA DAFS GTG/IFI fetch (`dafs.py`), AWC PIREP/SIGMET client (`awc.py`), all `WOGM_*` settings (`config.py`), single-flight locks / upstream budgets / per-client buckets (`limits.py`), disk-cache pruning (`cache.py`), run sources (`sources.py`), lat/lon + projected samplers via pyproj (`grids.py`), layer registry (`layers.py`), XYZ tile renderer (`render.py`), FastAPI app (`app.py`) |
-| `web/` | Front-end: `index.html`, `main.js` (Leaflet + OSM by default; Google Maps when `MAPS_API_KEY` / `MAP_PROVIDER` set), `overlays.js` (AWC overlays), `util.js` (pure helpers), `style.css`, `img/` (PIREP SVGs, colours tied to layer legends), `config.example.js` |
+| `wogm/` | Python 3.12 package: GFS fetch (`gfs.py`), NOAA DAFS GTG/IFI fetch (`dafs.py`), AWC PIREP/SIGMET client (`awc.py`), all `WOGM_*` settings (`config.py`), single-flight locks / upstream budgets / per-client buckets (`limits.py`), disk-cache pruning (`cache.py`), run sources (`sources.py`), lat/lon + projected samplers via pyproj (`grids.py`), layer registry (`layers.py`), XYZ tile renderer (`render.py`), FastAPI app (`app.py`: tiles, TileJSON, AWC API, opt-in CORS) |
+| `web/` | Front-end: `index.html`, `main.js` (Leaflet + OSM by default; Google Maps when `MAPS_API_KEY` / `MAP_PROVIDER` set), `overlays.js` (AWC overlays), `util.js` (pure helpers), `style.css`, `img/` (PIREP SVGs, colours tied to layer legends), `config.example.js`, `examples/` (MapLibre / OpenLayers / Leaflet embedding pages, SRI-pinned; see `docs/EMBEDDING.md`) |
 | `tests/` | pytest suite (offline; network calls monkeypatched) + `tests/web/*.test.mjs` (Node built-in test runner, no npm) |
 | `docs/`, `README.md`, `CHANGELOG.md` | Documentation (maintained by the documenter agent) |
 | `harness/` | Agent hand-off files: `PLAN.md`, `WORKLOG.md`, `EVALUATION.md` |

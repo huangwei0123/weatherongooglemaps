@@ -4,11 +4,50 @@ One entry per completed milestone (source: `harness/WORKLOG.md`). Newest first.
 
 ## [Unreleased]
 
-Planned (round-3 plan), in this order: **M6** embeddable tile API (opt-in CORS, TileJSON,
-MapLibre / OpenLayers / Leaflet examples) · **M4b** GTG-N 15-minute nowcast layer · **M7**
+Planned (round-3 plan), in this order: **M4b** GTG-N 15-minute nowcast layer · **M7**
 open verification of DAFS GTG/IFI (and GTG-N) against PIREPs · **M4** GFS flight-level wind
 and temperature · **M8** scheduled ingest, configurable basemap, container. Optional
 **M7x**: global GFS GTG-style diagnostic as a labelled comparison product.
+
+- Docs for M6: new `docs/EMBEDDING.md` (TileJSON fields/defaults/errors, CORS scope and
+  which libraries need it, `WOGM_PUBLIC_URL`, `Cache-Control` table, the example pages,
+  SRI pins and how to update them); README features, HTTP API, "Embed in another site",
+  "Deploying publicly" (`WOGM_PUBLIC_URL` in the recommended setup, hot-linking note,
+  updated list of routes without per-client limits); `docs/ARCHITECTURE.md` (data flow,
+  middleware, routes, Cache-Control, modules); `docs/DEVELOPMENT.md` (test counts, M6 tests);
+  `docs/DATA_SOURCES.md` (MapLibre, OpenLayers licences); `docs/img/embed-maplibre.png`.
+
+## M6: Embeddable tile API (TileJSON, opt-in CORS, examples) (2026-12-11), commit `d2dcd9b`
+
+- `GET /tilejson/{layer}.json?level=&fhr=&run=latest`: TileJSON 3.0.0 with one absolute tile
+  URL for the **resolved** run, `minzoom` 0 / `maxzoom` 7, `bounds` from the grid outline
+  (DAFS) or the Web Mercator world (GFS), `center` for regional layers, attribution with "Not
+  for operational use", and `wogm:layer`, `wogm:run`, `wogm:fhr`, `wogm:level`, `wogm:valid`,
+  `wogm:units`, `wogm:legend`. Defaults: the layer's default level and first forecast hour.
+  Shares validation and the M8a run window with `/tiles` (unknown layer → 404 here, 400 on
+  `/tiles`) and charges the per-client tile bucket. `X-WOGM-Run` header.
+- Opt-in CORS (`WOGM_CORS_ORIGINS`, default off): only `/tiles/`, `/tilejson/`, `/api/`;
+  GET/HEAD; no credentials; exposes `X-WOGM-Run`, `Retry-After`; outermost, so errors and 429s
+  carry CORS headers. Origins are normalised and strictly validated at startup; the effective
+  setting is logged.
+- `WOGM_PUBLIC_URL` (not in the plan): fixed base for absolute URLs; without it the `Host`
+  header is validated (400 if malformed).
+- `Cache-Control`: PIREPs/advisories 5 min (success only), layers/legends 1 h, TileJSON 5 min
+  (`latest`) or 1 h (explicit run).
+- `web/examples/`: `maplibre.html` (MapLibre GL JS 6.22.0; ES modules fetched with
+  `integrity` and run from `blob:` URLs), `openlayers.html` (ol 10.11.0), `leaflet.html`
+  (Leaflet 1.9.4), shared `common.js`; `?api=`, `?layer=&level=&fhr=`; attributions
+  HTML-escaped; all third-party files pinned with sha384 SRI.
+- `wogm/grids.py`: `grid_border_lonlat` made public (TileJSON bounds).
+- Tests: +56 pytest cases (CORS, Cache-Control, TileJSON, Host validation, settings parsing,
+  SRI pinning) and 8 Node tests. Local Windows 315 passed + 3 skipped; CI run 48897927833
+  green (ubuntu 316 passed, windows 318 passed); Node 16 tests.
+- Verified in headless Chrome, page on `:8002`, API on `:8000`: with CORS all three pages show
+  GTG FL340 tiles, 3 SIGMET polygons and the legend with no CORS errors; without CORS MapLibre
+  shows no wogm tiles (WebGL fetches need CORS), Leaflet/OpenLayers still show tiles but no
+  SIGMETs or legend.
+
+## Docs (2026-12-11), commit `20cfaaf`
 
 - Docs brought up to date with M8a/M8b: README "Deploying publicly" (replaces the
   "do not expose" warning), complete `WOGM_*` settings table, status codes, disk-cache

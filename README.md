@@ -7,7 +7,8 @@ renders them on demand into standard XYZ PNG tiles, and serves them with a brows
 front-end. Live PIREPs, SIGMETs and G-AIRMETs from the NWS Aviation Weather Center
 can be overlaid, and the PIREP symbols use the same colours as the tile legends, so
 reports and forecast can be compared at a glance. The default basemap is the free
-Leaflet + OpenStreetMap; Google Maps is optional. It is meant for developers,
+Leaflet + OpenStreetMap; Google Maps is optional. Other sites can embed the tiles through
+TileJSON and opt-in CORS ([docs/EMBEDDING.md](docs/EMBEDDING.md)). It is meant for developers,
 self-hosters and aviation-weather hobbyists and researchers. It re-activates a 2015
 aviation-weather tile system (NCL + G-WAN), archived under [`legacy/`](legacy/README.md)
 and described in [docs/LEGACY.md](docs/LEGACY.md).
@@ -18,7 +19,7 @@ and described in [docs/LEGACY.md](docs/LEGACY.md).
 > **Public hosting:** since M8a/M8b the server bounds its upstream traffic, downloads, run
 > window, disk use and per-client request rates. It still has **no TLS, no auth and no CSP**,
 > runs as **one process only**, and the default OpenStreetMap basemap must not carry real
-> traffic. Read [Deploying publicly](#deploying-publicly) before exposing it.
+> traffic. CORS is off unless you set `WOGM_CORS_ORIGINS`. Read [Deploying publicly](#deploying-publicly) before exposing it.
 
 ![Screenshot: GTG turbulence at FL340 with PIREP symbols coloured like the legend](docs/img/pireps.png)
 
@@ -28,17 +29,20 @@ and described in [docs/LEGACY.md](docs/LEGACY.md).
 
 ![Screenshot: DAFS GTG turbulence (EDR) at FL340 over CONUS, binned light/moderate legend](docs/img/turbulence.png)
 
+![Screenshot: the MapLibre embedding example on another origin, GTG FL340 with SIGMET polygons](docs/img/embed-maplibre.png)
+
 </details>
 
 ## Status
 
-| Item | State (2026-12-11, commit `2813222`) |
+| Item | State (2026-12-11, commit `d2dcd9b`) |
 |---|---|
-| Tests | 262 pytest tests collected (offline), incl. 1 test that runs the 8 Node unit tests when Node 22+ is installed. Local Windows: 259 passed, 3 skipped (symlink cases need the Windows symlink privilege) |
+| Tests | 318 pytest tests collected on Windows (316 on Linux), offline, incl. 1 test that runs the 16 Node unit tests when Node 22+ is installed. Local Windows: 315 passed, 3 skipped (symlink cases need the Windows symlink privilege) |
 | Lint | `ruff check` and `ruff format --check` clean |
-| GitHub Actions CI | **Verified green** on `ubuntu-latest` (260 passed) and `windows-latest` (262 passed), run 48875730752 on `2813222`. Linux collects 2 fewer tests (the junction variants are Windows-only) |
+| GitHub Actions CI | **Verified green** on `ubuntu-latest` (316 passed) and `windows-latest` (318 passed), run 48897927833 on `d2dcd9b`. Linux collects 2 fewer tests (the junction variants are Windows-only) |
 | Leaflet mode | Verified interactively in headless Chrome (CDP), also under the default rate limits up to a 4K screen (WORKLOG M8b) |
 | Google Maps mode | **UNVERIFIED** (code-reviewed only; no key used in testing) |
+| Embedding (M6) | MapLibre, OpenLayers and Leaflet examples verified cross-origin in headless Chrome, with and without CORS (WORKLOG M6) |
 | Public hosting | Possible behind a TLS reverse proxy with one worker; see [Deploying publicly](#deploying-publicly) for what is and is not protected |
 
 ## Features
@@ -71,8 +75,11 @@ and described in [docs/LEGACY.md](docs/LEGACY.md).
 | CLIs to pre-fetch records: `python -m wogm.gfs fetch`, `python -m wogm.dafs fetch` | Working |
 | Legacy code archived in `legacy/`, MIT licence, `.gitattributes` (LF line endings) | Done |
 | Alaska IFI layer, GTG components (CAT/MWT/CIT), column-max EDR | Not done (M4a stretch; ingest code for AK and column max exists, no layer) |
-| M6 embeddable tile API: opt-in CORS, TileJSON, MapLibre/OpenLayers examples, `Cache-Control` on the JSON endpoints | Planned (next) |
-| M4b GTG-N 15-minute turbulence nowcast layer | Planned |
+| TileJSON 3.0.0 per layer/level/hour (`/tilejson/{layer}.json`): absolute tile URL with the resolved run, bounds, `wogm:*` fields | Working (M6) |
+| Opt-in CORS (`WOGM_CORS_ORIGINS`; GET/HEAD, no credentials, only `/tiles`, `/tilejson`, `/api`), `WOGM_PUBLIC_URL` for absolute URLs behind a proxy | Working (M6) |
+| `Cache-Control` on TileJSON, layer metadata, legends, PIREPs and advisories | Working (M6) |
+| Embedding examples `web/examples/` (MapLibre GL JS 6.22.0, OpenLayers 10.11.0, Leaflet 1.9.4; pinned with SRI) | Working (M6); their OSM basemap is for development only |
+| M4b GTG-N 15-minute turbulence nowcast layer | Planned (next) |
 | M7 open verification of DAFS GTG/IFI (and GTG-N) against PIREPs | Planned |
 | M4 GFS flight-level wind and temperature; M7x optional global GFS GTG-style diagnostic | Planned (low priority) |
 | M8 scheduled ingest, configurable basemap, `.env.example`, container | Planned |
@@ -112,6 +119,19 @@ Example pages:
 | <http://127.0.0.1:8000/?layer=ifi_sev&level=FL100&fhr=1&overlays=pireps,gairmet> | IFI icing severity at FL100 with PIREPs and G-AIRMETs |
 | <http://127.0.0.1:8000/?layer=ifi_prob&level=FL100&fhr=1> | IFI icing probability at FL100 |
 | <http://127.0.0.1:8000/?layer=t2m&fhr=24&overlays=isigmet&panel=0> | GFS 2 m temperature f024, international SIGMETs, panel collapsed |
+| <http://127.0.0.1:8000/examples/maplibre.html> (also `openlayers.html`, `leaflet.html`) | Embedding examples on the same origin: GTG FL340 f001 from the TileJSON, US SIGMET polygons, legend |
+
+### Embed in another site
+
+```sh
+WOGM_CORS_ORIGINS=http://127.0.0.1:8002 uv run uvicorn wogm.app:app --port 8000   # API, CORS for :8002
+uv run python -m http.server 8002 --bind 127.0.0.1 -d web/examples                # the pages, other origin
+```
+
+Open `http://127.0.0.1:8002/maplibre.html?api=http://127.0.0.1:8000` (optional
+`&layer=ifi_prob&level=FL100&fhr=3`). MapLibre needs CORS even for the tiles; Leaflet and
+OpenLayers show tiles without it but cannot read the TileJSON, GeoJSON or legend. Full guide:
+[docs/EMBEDDING.md](docs/EMBEDDING.md).
 
 ### URL parameters
 
@@ -147,6 +167,7 @@ lines faint; colours follow the hazard (turbulence orange, icing blue, convectio
 curl -s http://127.0.0.1:8000/api/layers
 curl -s "http://127.0.0.1:8000/api/runs/latest?source=dafs"
 curl -s -o gtg.png "http://127.0.0.1:8000/tiles/gtg_edr/latest/1/4/3/5.png?level=FL340"
+curl -s "http://127.0.0.1:8000/tilejson/gtg_edr.json?level=FL340&fhr=1"
 curl -s "http://127.0.0.1:8000/api/pireps?bbox=20,-130,55,-60&age=2&fl=FL340"
 curl -s "http://127.0.0.1:8000/api/advisories?type=isigmet"
 ```
@@ -157,8 +178,12 @@ curl -s "http://127.0.0.1:8000/api/advisories?type=isigmet"
 | `GET /api/layers/{name}/legend` | — | Legend stops |
 | `GET /api/runs/latest` | `source=gfs\|dafs` | Latest run id and forecast hours |
 | `GET /tiles/{layer}/{run}/{fhr}/{z}/{x}/{y}.png` | `level=FLnnn`; `run` = `latest` or `YYYYMMDDHH` | 256×256 PNG |
+| `GET /tilejson/{layer}.json` | `level` (default: layer default), `fhr` (default: the layer's first hour), `run` (default `latest`) | TileJSON 3.0.0 with one absolute tile URL for the resolved run; see [docs/EMBEDDING.md](docs/EMBEDDING.md) |
 | `GET /api/pireps` | `bbox=minLat,minLon,maxLat,maxLon` (default `20,-130,55,-60`, rounded outward to whole degrees); `age=1..6` hours (default 2); `fl=FL340` (optional ±2000 ft filter) | GeoJSON points + `metadata` (`count`, `window`, `windows[]`, `truncated`, `incomplete`, `stale`, …) |
 | `GET /api/advisories` | `type=sigmet\|isigmet\|gairmet` (default `sigmet`) | GeoJSON polygons/lines + `metadata` |
+
+Embedding from another origin (TileJSON fields, CORS, `WOGM_PUBLIC_URL`, `Cache-Control`, the
+three example pages under `/examples/`): [docs/EMBEDDING.md](docs/EMBEDDING.md).
 
 FastAPI's interactive API docs are at <http://127.0.0.1:8000/docs> (also `/redoc`,
 `/openapi.json`; all three answer 404 with `WOGM_DOCS=0`).
@@ -167,10 +192,10 @@ FastAPI's interactive API docs are at <http://127.0.0.1:8000/docs> (also `/redoc
 
 | Code | Meaning | Typical causes | `Retry-After` |
 |---|---|---|---|
-| 400 | Your request is malformed | Unknown layer in a tile URL; `run` not `latest`/`YYYYMMDDHH` or not on the source's cycle (GFS every 6 h); `?level=` on a surface layer; bad `bbox`, `fl`, `age` (outside 1–6) or advisory `type` | – |
-| 404 | It does not exist here | `z > 7` or `x`/`y` out of range; `fhr` or level not offered by the layer; **run outside the served window** (`run … outside the served window (4 newest GFS 0.25° runs: …)`); run missing upstream; unknown legend/source; `/docs` etc. with `WOGM_DOCS=0` | – |
+| 400 | Your request is malformed | Unknown layer in a tile URL; malformed `Host` header on `/tilejson` (only without `WOGM_PUBLIC_URL`); `run` not `latest`/`YYYYMMDDHH` or not on the source's cycle (GFS every 6 h); `?level=` on a surface layer; bad `bbox`, `fl`, `age` (outside 1–6) or advisory `type` | – |
+| 404 | It does not exist here | Unknown layer in a TileJSON URL; `z > 7` or `x`/`y` out of range; `fhr` or level not offered by the layer; **run outside the served window** (`run … outside the served window (4 newest GFS 0.25° runs: …)`); run missing upstream; unknown legend/source; `/docs` etc. with `WOGM_DOCS=0` | – |
 | 422 | FastAPI validation | Non-integer path or query values (e.g. `age=1.5`, `fhr=a`) | – |
-| 429 | **You** sent too many requests | One of your per-client buckets (tiles, cold field loads, AWC endpoints) is empty. Nothing was sent upstream | yes, seconds until enough tokens are back |
+| 429 | **You** sent too many requests | One of your per-client buckets (tiles and TileJSON, cold field loads, AWC endpoints) is empty. Nothing was sent upstream | yes, seconds until enough tokens are back |
 | 502 | Upstream failed | A GRIB download or decode failed; AWC failed and no cached copy exists | – |
 | 503 | **The server** is busy or cannot reach upstream | NOMADS/AWS request budget exhausted or no download slot free within 15 s; the AWC guard (20/min) exhausted without a cached copy; latest run unknown and nothing cached | yes for budget/slot exhaustion; **no** for the AWC guard and the "latest run unknown" case |
 
@@ -219,14 +244,14 @@ at import with a `ValueError` naming the variable. Source: `wogm/config.py`, exc
 | `WOGM_GTG_EAST_EDGE_MASK` | `12` | 0–200 | GTG east-edge mask width in grid cells (0 = off) |
 | `WOGM_TILE_CACHE_MB` | `2048` | 1–10 000 000 | Cap of `data/tiles` in MiB (allocated size) |
 | `WOGM_GRIB_CACHE_MB` | `3072` | 1–10 000 000 | Cap of `data/gfs` + `data/dafs` together, in MiB |
-| `WOGM_TILE_RATE_PER_MIN` | `1200` | 1–1 000 000 | Per client: refill rate of the tile bucket (every `/tiles` request, cached or not, valid or not) |
+| `WOGM_TILE_RATE_PER_MIN` | `1200` | 1–1 000 000 | Per client: refill rate of the tile bucket (every `/tiles` and `/tilejson` request, cached or not, valid or not) |
 | `WOGM_TILE_BURST` | `600` | 1–1 000 000 | Per client: tile bucket size (requests that may arrive at once) |
 | `WOGM_COLD_TILE_PER_MIN` | `30` | 1–1 000 000 | Per client: field loads per minute (charged only to the request that actually loads a field; burst = same value) |
 | `WOGM_API_RATE_PER_MIN` | `30` | 1–1 000 000 | Per client: `/api/pireps` + `/api/advisories` per minute (burst = same value) |
 | `WOGM_TRUST_PROXY` | `0` | 0–5 | Number of trusted reverse proxies. `0`: limit by the TCP peer address, ignore `X-Forwarded-For`. `N ≥ 1`: use the N-th `X-Forwarded-For` entry **from the right** (the address the outermost trusted proxy saw); fewer entries or a non-IP entry → TCP peer |
 | `WOGM_DOCS` | `1` | `1/true/yes/on` or `0/false/no/off` | Serve `/docs`, `/redoc`, `/openapi.json`; `0` → 404 |
 | `WOGM_CORS_ORIGINS` | empty (CORS off) | comma list of `http(s)://host[:port]` origins, or `*` alone | Opt-in CORS (M6) for GET/HEAD on `/tiles/`, `/tilejson/`, `/api/` only; never with credentials; exposes `X-WOGM-Run`, `Retry-After`. Paths, queries, user info, wildcards in host names and `*` mixed with origins are refused at startup |
-| `WOGM_PUBLIC_URL` | empty | `http(s)://host[:port][/prefix]` | Base of the absolute URLs in `/tilejson/{layer}.json` (M6). Set it behind a reverse proxy: the request `Host` header is then never used. Unset: scheme + validated `Host` header (400 if malformed) |
+| `WOGM_PUBLIC_URL` | empty | `http(s)://host[:port][/prefix]` | Base of the absolute URLs in `/tilejson/{layer}.json` (M6). Set it behind a reverse proxy: the request `Host` header is then never used. Unset: scheme + validated `Host` header (400 if malformed). Details: [docs/EMBEDDING.md](docs/EMBEDDING.md#wogm_public_url) |
 
 The tile defaults (burst 600, 1200/min) were raised by user decision from the planned 120/600,
 which produced 429s on a 4K page load, fast zoom/pan and hour-by-hour slider stepping
@@ -305,6 +330,8 @@ Other directories under the data dir are never touched. Details:
 | One client exhausting shared budgets | Per-client buckets: tiles 600 burst / 1200 per min, field loads 30/min, AWC endpoints 30/min → 429 + `Retry-After` |
 | Content sniffing, referrer leaks | `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin` on every response |
 | Payload size | gzip for responses ≥ 1000 bytes (JSON, JS, CSS, HTML), never PNG |
+| Other sites reading the API from JavaScript (M6) | CORS off by default; with `WOGM_CORS_ORIGINS` only the listed origins, GET/HEAD, no credentials, only `/tiles`, `/tilejson`, `/api` |
+| Spoofed `Host` headers ending up in TileJSON URLs (M6) | `WOGM_PUBLIC_URL` fixes the base; without it the `Host` header is validated (400 if malformed) |
 
 **What is NOT protected**
 
@@ -314,9 +341,14 @@ Other directories under the data dir are never touched. Details:
   one process. With `--workers N` each worker has its own (N × the budgets, N pruners). Run
   **one** uvicorn worker.
 - **No Content-Security-Policy yet** (the unpkg/Google scripts need one written with the hosting setup).
-- **Not rate-limited per client:** `/api/layers`, legends, `/api/runs/latest`, `/config.js` and
-  static files (`/api/runs/latest` discovery is still covered by the upstream budgets and a 10 min cache).
+- **Not rate-limited per client:** `/api/layers`, legends, `/api/runs/latest`, `/config.js`,
+  `/docs`, `/redoc`, `/openapi.json`, static files (`/`, `/examples/*`, `/img/*`, JS/CSS) and CORS
+  preflights (`OPTIONS`, answered by the middleware). `/api/runs/latest` discovery is still
+  covered by the upstream budgets and a 10 min cache. `/tilejson` **is** limited (tile bucket).
   Each IP address is its own bucket, so a client with many addresses (e.g. an IPv6 prefix) gets many buckets.
+- **Hot-linking.** Plain `<img>` tiles (Leaflet, OpenLayers, Google) can be embedded by any
+  site whatever `WOGM_CORS_ORIGINS` says; CORS only controls JavaScript reads (TileJSON,
+  GeoJSON, MapLibre's WebGL tiles). The per-client limits still apply.
 - **Basemap.** The default `tile.openstreetmap.org` basemap is not allowed for heavy or
   production use under the [OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/).
   A configurable basemap is planned (M8); until then real traffic needs a code change in
@@ -331,6 +363,8 @@ One uvicorn worker on `127.0.0.1`, behind a TLS-terminating reverse proxy on the
 export WOGM_TRUST_PROXY=1             # one proxy in front: use the X-Forwarded-For entry it added
 export WOGM_DOCS=0                    # hide /docs, /redoc, /openapi.json
 export WOGM_DATA_DIR=/var/lib/wogm    # persistent, writable by the service user (placeholder path)
+export WOGM_PUBLIC_URL=https://tiles.example.org    # base of TileJSON URLs (placeholder host)
+# export WOGM_CORS_ORIGINS=https://maps.example.org # only if other sites embed via JavaScript
 uv run uvicorn wogm.app:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
@@ -340,6 +374,11 @@ uv run uvicorn wogm.app:app --host 127.0.0.1 --port 8000 --workers 1
 - uvicorn itself (0.56) already rewrites the client address from `X-Forwarded-For` for peers in
   `--forwarded-allow-ips` (default `127.0.0.1,::1`), so behind a local proxy the per-client
   limits key on the real client either way. This was read from the uvicorn source, not tested here.
+- **Set `WOGM_PUBLIC_URL`.** The same uvicorn default trusts `X-Forwarded-Proto` from a local
+  proxy but ignores `X-Forwarded-Host`, so without it TileJSON URLs take their scheme from the
+  proxy and their host from whatever `Host` header the proxy forwards; a remote proxy's
+  `X-Forwarded-Proto` is not trusted at all (`http://` URLs on an HTTPS site). Checked locally:
+  `X-Forwarded-Proto: https` from 127.0.0.1 changes the scheme, `X-Forwarded-Host` does nothing.
 
 Proxy examples (**examples only, not tested here**; `tiles.example.org` is a placeholder):
 
@@ -370,6 +409,7 @@ server {
 |---|---|
 | `wogm/` | Python package: `gfs.py` (GFS fetch, idx, manifest, CLI), `dafs.py` (DAFS fetch/open, CLI), `awc.py` (AWC Data API client, PIREP windows, GeoJSON normalisers), `sources.py` (run rules, latest-run discovery), `layers.py` (layer registry, legends, edge mask), `grids.py` (lat/lon and projected samplers, pyproj), `render.py` (tile math, colouring, PNG), `config.py` (`WOGM_*` settings), `limits.py` (single-flight locks, upstream budgets, download slots, per-client buckets), `cache.py` (disk-cache pruning, CLI), `app.py` (FastAPI, middleware) |
 | `web/` | Front-end ES modules: `index.html`, `main.js` (Leaflet or Google adapters, controls), `overlays.js` (AWC overlays, symbols, popups), `util.js` (pure helpers: valid time, panel, opacity, debounce), `style.css`, `img/` (PIREP SVG icons), `config.example.js` |
+| `web/examples/` | Embedding examples (M6): `maplibre.html`, `openlayers.html`, `leaflet.html` and the shared `common.js`; served at `/examples/` and copyable to any origin |
 | `tests/` | pytest suite (offline); `fixtures/` (GFS/DAFS `.idx` excerpts, recorded AWC JSON); `web/*.test.mjs` (Node built-in test runner) |
 | `.github/workflows/ci.yml` | CI: `uv sync --locked`, `ruff check`, `pytest` (incl. Node tests) on Ubuntu and Windows |
 | `.gitattributes` | LF line endings in the repo and every checkout; binaries marked |
@@ -378,7 +418,7 @@ server {
 | `docs/` | Architecture, data sources, legacy notes, development guide, images |
 | `legacy/` | Archived 2015 code, not runnable (see [legacy/README.md](legacy/README.md) and [docs/LEGACY.md](docs/LEGACY.md)) |
 
-More docs: [ARCHITECTURE](docs/ARCHITECTURE.md) · [DATA_SOURCES](docs/DATA_SOURCES.md) ·
+More docs: [ARCHITECTURE](docs/ARCHITECTURE.md) · [EMBEDDING](docs/EMBEDDING.md) · [DATA_SOURCES](docs/DATA_SOURCES.md) ·
 [LEGACY](docs/LEGACY.md) · [DEVELOPMENT](docs/DEVELOPMENT.md) · [CHANGELOG](CHANGELOG.md)
 
 ## License and ownership

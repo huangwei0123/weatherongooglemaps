@@ -25,32 +25,33 @@ Optional: Node.js 22+ for the front-end unit tests (no npm packages are used).
 ## Tests
 
 ```sh
-uv run pytest -q                    # 262 collected on Windows, 260 on Linux; no network needed
+uv run pytest -q                    # 318 collected on Windows, 316 on Linux; no network needed
 uv run pytest -q -rs                # also show why tests were skipped
 uv run pytest --collect-only -q     # list them
 uv run --offline pytest -q          # also refuses to resolve packages online
-node --test tests/web/*.test.mjs    # the 8 front-end unit tests directly (Node 22+)
+node --test tests/web/*.test.mjs    # the 16 front-end unit tests directly (Node 22+)
 ```
 
-Results at `2813222`: local Windows **259 passed, 3 skipped**; CI `ubuntu-latest` **260
-passed**, `windows-latest` **262 passed** (run 48875730752); plus **8 Node tests**, run inside
+Results at `d2dcd9b`: local Windows **315 passed, 3 skipped**; CI `ubuntu-latest` **316
+passed**, `windows-latest` **318 passed** (run 48897927833); plus **16 Node tests**, run inside
 `tests/test_web_js.py`. Counts below are collected tests on Windows.
 
 | File | Tests | Covers |
 |---|---|---|
-| `tests/test_app.py` | 57 | FastAPI `TestClient`: layer metadata, legends, `/api/runs/latest` (discovery, manifest, stale manifest, DAFS, unknown source), tile 200 + disk cache (`cache_name()` path), 400/404 rules (fhr, level, run), **run window** (GFS 4th newest 200, 5th/archive/future 404 without load or tile dir; DAFS 6th/7th; configurable), **out-of-domain tile** → transparent without `load_field`, `UpstreamBusy` → 503 + `Retry-After`, discovery budget → 503 or cached run, `load_field` routing, RunNotFound → 404 vs 502, byte-bounded LRU cache, **gzip** on `/api/pireps`/`/api/advisories` but not on PNG or small JSON, **security headers** on JSON/PNG/static/400, `/docs` `/redoc` `/openapi.json` 200 vs 404 with `WOGM_DOCS=0`, **429** for AWC (30th call) and tile bursts, spoofed `X-Forwarded-For` ignored, trusted proxy separates clients, cold bucket charged per field load, 503 vs 429, pruned GRIB re-fetched, failed cache write still serves, pruner file counting, `/config.js`, index page |
+| `tests/test_app.py` | 90 | FastAPI `TestClient`: layer metadata, legends, `/api/runs/latest` (discovery, manifest, stale manifest, DAFS, unknown source), tile 200 + disk cache (`cache_name()` path), 400/404 rules (fhr, level, run), **run window** (GFS 4th newest 200, 5th/archive/future 404 without load or tile dir; DAFS 6th/7th; configurable), **out-of-domain tile** → transparent without `load_field`, `UpstreamBusy` → 503 + `Retry-After`, discovery budget → 503 or cached run, `load_field` routing, RunNotFound → 404 vs 502, byte-bounded LRU cache, **gzip** on `/api/pireps`/`/api/advisories` but not on PNG or small JSON, **security headers** on JSON/PNG/static/400, `/docs` `/redoc` `/openapi.json` 200 vs 404 with `WOGM_DOCS=0`, **429** for AWC (30th call) and tile bursts, spoofed `X-Forwarded-For` ignored, trusted proxy separates clients, cold bucket charged per field load, 503 vs 429, pruned GRIB re-fetched, failed cache write still serves, pruner file counting, `/config.js`, index page. **M6:** CORS absent by default (incl. preflight); opt-in for `/tiles`, `/tilejson`, `/api/*` with `Vary: Origin`, exposed headers, no credentials; other origins and `/`, `/main.js`, `/config.js`, `/docs` get nothing; preflight POST / `Authorization` → 400; `*` without credentials; CORS on 404 and 429; `Cache-Control` (none on errors); TileJSON keys, resolved run, `wogm:*`, bounds (DAFS envelope contains the four CONUS corners), defaults, 11 error cases, `WOGM_PUBLIC_URL` ignores `Host`, 9 `Host` validation cases, shared tile bucket (429), OpenAPI, startup log |
 | `tests/test_awc.py` | 41 | AWC normalisation of all four products, categories, geometry edge cases, FL filter, bbox/FL parsing, PIREP window list/URLs (`age` 1–6), closed vs open TTL, merge + de-dup + clip + `metadata.window`, partial truncation, partial failure (`incomplete` + warning log), **concurrent windows** (a 4-party barrier in the mock transport would time out if they were sequential), two identical simultaneous requests → 4 upstream GETs, cache TTL with a fake clock, stale copy, 429/204, rate guard, User-Agent, HTTP endpoints 400/422/502/503 |
-| `tests/test_limits.py` | 19 | `KeyedLocks`: slow load of field A does not delay field B/C (< 0.1 s, events, no sleeps), same field → one load (6 threads), failed load not cached; `UpstreamBudget` sliding window with a **fake clock**; host → budget mapping; httpx hook charges each request; gfs/dafs clients carry the hook and new timeouts; DAFS stops before the Range GET when NOMADS is exhausted; GFS `UpstreamBusy` propagates; `DownloadSlots` cap; settings defaults/env/bounds/frozen; run window; `ClientLimiter` burst + refill (fake clock), refused requests not charged, honest `Retry-After`, independent clients + LRU bound; `client_ip` (rightmost entry, spoofed leftmost ignored, too few hops/invalid → peer); `reset` |
+| `tests/test_limits.py` | 37 | `KeyedLocks`: slow load of field A does not delay field B/C (< 0.1 s, events, no sleeps), same field → one load (6 threads), failed load not cached; `UpstreamBudget` sliding window with a **fake clock**; host → budget mapping; httpx hook charges each request; gfs/dafs clients carry the hook and new timeouts; DAFS stops before the Range GET when NOMADS is exhausted; GFS `UpstreamBusy` propagates; `DownloadSlots` cap; settings defaults/env/bounds/frozen; run window; `ClientLimiter` burst + refill (fake clock), refused requests not charged, honest `Retry-After`, independent clients + LRU bound; `client_ip` (rightmost entry, spoofed leftmost ignored, too few hops/invalid → peer); `reset`. **M6:** `WOGM_CORS_ORIGINS` parsing/normalisation, 15 rejected values, `WOGM_PUBLIC_URL` parsing, `describe` |
 | `tests/test_cache.py` | 19 (17 on Linux) | Pruning on synthetic files in `tmp_path`: out-of-window runs first, then oldest, ends ≤ 90 % of the cap; stale layer variant; unknown dirs by age; `.part` and `manifest.json` kept; DAFS window vs older GFS file; future run dir ignored; CLI `du`/`prune`; **links inside the cache and a linked cache root** (symlink, and on Windows junction) never touched; file symlink to outside kept; `_delete` refuses `..` escapes; young writer dirs kept; `Pruner` wakes after N files, starts/stops, survives errors |
 | `tests/test_gfs.py` | 32 | `parse_idx` (LF/CRLF/CR), URLs, cache paths, NOMADS params, run ids, `parse_fhrs`, manifests, `RunNotFound` (`httpx.MockTransport`), CLI `--fhrs` |
 | `tests/test_dafs.py` | 27 | idx parsing with spaces in var strings and CRLF, FL ↔ metres matching, URLs, fhr/run rules, Range fetch (mocked), refusal of full-file responses, truncated GRIB, latest-run step-back, `open_field` on a synthetic Lambert GRIB2, CLI |
 | `tests/test_render.py` | 18 | Tile bounds, dateline wrap, lat clip, PNG output, NaN → transparent, GTG bins, IFI thresholds and codes, projected tiles, edge-masked tile (alpha 0), `cache_name`, `WOGM_GTG_EAST_EDGE_MASK` parsing |
 | `tests/test_grids.py` | 29 | CONUS and AK corner points → grid indices (≤ 1e-6 cells), synthetic Lambert field, NaN outside the domain, bilinear/nearest, edge mask on each side; `tile_intersects_grid` (true for `4/3/5`, false for `4/8/8`, world tile, z7 tile fully inside, west-edge/Pacific tiles, AK across the antimeridian, brute force over all z2–z5 tiles: no false negatives); `matches_known_grid` |
-| `tests/test_web_assets.py` | 12 | Each PIREP SVG's stroke equals the `gtg_edr`/`ifi_sev` bin colour from `wogm.layers`, 16 px, no fill; every icon referenced in `web/overlays.js` and `web/index.html` exists; symbol-key text |
+| `tests/test_web_assets.py` | 17 | Each PIREP SVG's stroke equals the `gtg_edr`/`ifi_sev` bin colour from `wogm.layers`, 16 px, no fill; every icon referenced in `web/overlays.js` and `web/index.html` exists; symbol-key text. **M6:** every third-party `<script>`/`<link>` in `web/examples/` has an exact version (`PINNED`), a sha256/384/512 `integrity` and `crossorigin="anonymous"`; no unpinned unpkg/jsDelivr URL; MapLibre modules fetched with integrity; Leaflet example uses the same URLs as `web/main.js` |
 | `tests/test_sources.py` | 7 | GFS/DAFS run rules, unknown source, manifest age guard |
 | `tests/test_web_js.py` | 1 | Runs `node --test tests/web/*.test.mjs`; **skipped** when Node 22+ is not installed |
 | `tests/web/util.test.mjs` | 6 (Node) | Valid-time formatting, nearest index, valid-time-preserving layer switch, panel precedence, opacity parsing, debounce with mock timers |
 | `tests/web/overlays.test.mjs` | 2 (Node) | EXTM → extreme, TRC → trace; icons and ranks |
+| `tests/web/examples.test.mjs` | 8 (Node) | `web/examples/common.js`: `apiBase` (`?api=`, page origin, fallback, refusals), `mapParams`, URL builders, `escapeHtml`, `loadTileSource` (TileJSON, and fallback when CORS-blocked or invalid), `loadSigmets` (polygons only), `loadLegend` (invalid colours dropped) |
 | `tests/conftest.py` | — | Autouse fixtures: `awc.client` replaced by one whose transport refuses every request; `config.settings` reset to `Settings()` defaults (ignoring `WOGM_*` in your shell) and `limits.reset()` before and after each test, so budgets and buckets never leak between tests. Helpers `make_global_field()`, `CONUS_ATTRS`, `AK_ATTRS` (from `wogm.grids.KNOWN_GRIDS`), `make_lcc_field()` |
 
 Network access is monkeypatched (`app.load_field`, `app.discover_latest_run`,
@@ -70,7 +71,7 @@ Conventions for the M8a/M8b tests:
   (Developer Mode or an elevated shell). Without it the 3 symlink cases in
   `tests/test_cache.py` **skip**; the junction variants (Windows only, no privilege needed)
   still run. On Linux the symlink cases run and the junction variants are not collected.
-  On GitHub's Windows runner all 262 passed, so the symlink cases ran there. Put recorded fixtures in
+  On GitHub's Windows runner all 318 passed, so the symlink cases ran there. Put recorded fixtures in
 `tests/fixtures/` (`awc_*_sample.json` were recorded 2026-12-10 and trimmed). `.gitignore`
 ignores `*.idx` except `tests/fixtures/*.idx`; `.gitattributes` keeps them LF on every checkout.
 
@@ -83,7 +84,7 @@ line length 110, target py312, rules `E,F,I,UP,B`, `legacy/` excluded.
 uv run ruff check .            # lint (CI runs this)
 uv run ruff format --check .   # formatting check (not in CI)
 uv run ruff format .           # apply formatting
-node --check web/main.js       # JS syntax check (also web/overlays.js, web/util.js)
+node --check web/main.js       # JS syntax check (also web/overlays.js, web/util.js, web/examples/common.js)
 ```
 
 There is no type checker, JS linter or pre-commit hook.
@@ -97,7 +98,7 @@ There is no type checker, JS linter or pre-commit hook.
 | Matrix | `ubuntu-latest`, `windows-latest` (`fail-fast: false`) |
 | Actions | `actions/checkout@v7`, `astral-sh/setup-uv@v10.4.2` (uv 0.13.13; pinned to a full version because setup-uv has no moving major tag), `actions/setup-node@v7.2.0` (Node 24, so the Node tests run instead of being skipped) |
 | Steps | `uv sync --locked`, `uv run ruff check .`, `uv run pytest -q` |
-| Status | **Verified green**: run 48875730752 on `2813222` (`reactivate/M8b`): `ubuntu-latest` 260 passed, `windows-latest` 262 passed, ruff clean. Earlier: run 48817014940 on `157e9a1` (186 each). Older runs failed on the unresolvable `setup-uv@v10` tag and on the missing Linux ecCodes library (fixed in M5b and M5c) |
+| Status | **Verified green**: run 48897927833 on `d2dcd9b` (`reactivate/M6`): `ubuntu-latest` 316 passed, `windows-latest` 318 passed, ruff clean. Earlier: run 48875730752 on `2813222` (260 / 262); run 48817014940 on `157e9a1` (186 each). Older runs failed on the unresolvable `setup-uv@v10` tag and on the missing Linux ecCodes library (fixed in M5b and M5c) |
 
 `ruff format --check` is not part of CI; run it locally.
 
@@ -118,6 +119,18 @@ WOGM_DATA_DIR=/some/scratch WOGM_TILE_CACHE_MB=1 uv run python -m wogm.cache pru
 uv run python -m wogm.cache du
 WOGM_TILE_BURST=5 WOGM_API_RATE_PER_MIN=3 uv run uvicorn wogm.app:app --port 8001   # see 429s quickly
 ```
+
+Embedding examples against a local API (cross-origin; see [EMBEDDING](EMBEDDING.md)):
+
+```sh
+WOGM_CORS_ORIGINS=http://127.0.0.1:8002 uv run uvicorn wogm.app:app --port 8000
+uv run python -m http.server 8002 --bind 127.0.0.1 -d web/examples
+# open http://127.0.0.1:8002/maplibre.html?api=http://127.0.0.1:8000
+```
+
+The startup log prints the effective CORS and base-URL settings (`wogm: CORS on for …`).
+Library pins in `web/examples/` are updated as described in
+[EMBEDDING, Pinned libraries and SRI](EMBEDDING.md#pinned-libraries-and-sri).
 
 Delete `data/tiles/` (rendered PNGs), `data/gfs/` or `data/dafs/` (GRIB2) to reset the disk
 caches; AWC responses are cached in memory only, so a restart clears them. Tile dirs are named by `Layer.cache_name()`
@@ -150,7 +163,8 @@ from U and V) and GFS pressure/flight levels are not supported yet (planned M4).
        transform=lambda v: v / 100.0,   # Pa -> hPa
    ),
    ```
-4. Open `http://127.0.0.1:8000/?layer=mslp`.
+4. Open `http://127.0.0.1:8000/?layer=mslp`. The layer is also embeddable right away:
+   `/tilejson/mslp.json` works with world `bounds` (GFS layers have no grid outline).
 
 ### A DAFS flight-level layer
 
@@ -184,12 +198,17 @@ from U and V) and GFS pressure/flight levels are not supported yet (planned M4).
    - a new GRIB cache dir under the data dir must be added to `cache.GRIB_DIRS`, otherwise it
      is never pruned;
    - a new upstream host must be mapped in `limits.budget_for_host` and its httpx client
-     must pass `event_hooks=limits.EVENT_HOOKS`, otherwise its requests are not budgeted.
+     must pass `event_hooks=limits.EVENT_HOOKS`, otherwise its requests are not budgeted;
+   - TileJSON `bounds`/`center` come from `grids.grid_border_lonlat(layer_grid(layer))`, so
+     the same `KNOWN_GRIDS` entry + `"grid"` key gives correct bounds; without it the TileJSON
+     claims world bounds. A new source with non-10-digit run ids (GTG-N, M4b) also needs
+     `_check_layer_run` in `wogm/app.py` extended.
 
 ### Tests for a new layer
 
 Add a `colorize` case in `tests/test_render.py` (thresholds and transparency), and a
-metadata/legend case in `tests/test_app.py`. Then run `uv run pytest -q` and `uv run ruff check .`.
+metadata/legend case in `tests/test_app.py` (a `/tilejson/<name>.json` case is cheap: the
+`client` fixture there needs no network). Then run `uv run pytest -q` and `uv run ruff check .`.
 If you change the `gtg_edr` or `ifi_sev` bin colours, also update the stroke colour of the
 matching `web/img/pirep-*.svg`; `tests/test_web_assets.py` fails otherwise.
 
