@@ -19,3 +19,6 @@ __pycache__/
 # macOS metadata
 ._*
 .DS_Store
+
+# Google Maps API key (browser key; see genImgOnTile/serve.py)
+googlemaps.key
