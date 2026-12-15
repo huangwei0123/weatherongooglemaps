@@ -1,8 +1,0 @@
-1. Create a operational branch
-
-   date: Wed May 25 13:52:44 UTC 2016
-
-   svn cp file:///home/whuang/svnrep/wei_files/trunk/gfs \
-	file:///home/whuang/svnrep/wei_files/branches/gtg_operatonal \
-	-m "Branching from Trunck at revision 933, for GTG operational"
-

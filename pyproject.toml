@@ -37,7 +37,7 @@ packages = ["wogm"]
 [tool.ruff]
 line-length = 110
 target-version = "py312"
-extend-exclude = ["legacy"]
+extend-exclude = ["legacy", "genImgOnTile"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

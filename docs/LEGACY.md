@@ -7,7 +7,9 @@ data, computed turbulence and other diagnostics, drew them with NCL into
 Google-Maps-compatible tiles, and showed them in jQuery/Knockout web front-ends.
 
 Since M2 all of it lives under [`legacy/`](../legacy/README.md); the paths in
-the table below are relative to `legacy/`.
+the table below are relative to `legacy/`. The `gfs/` part has since moved to its
+own repository, checked out as the submodule [`genImgOnTile/`](../genImgOnTile)
+(`legacy/gfs/<file>` is now `genImgOnTile/<file>`), where it is developed again.
 
 | Part | Where | How it worked |
 |---|---|---|
@@ -46,7 +48,8 @@ the table below are relative to `legacy/`.
 | Everything else | **Archived** | `git mv` into `legacy/` in M2 (history kept); `._*` and `*.orig` junk deleted. |
 
 All legacy code now sits under `legacy/` with its original relative paths
-(for example `legacy/gfs/gtg.f90`). None of it runs, and none of it is imported by `wogm`.
+(for example `legacy/tod/shmNsem/`), except `gfs/`, now the `genImgOnTile/` submodule
+(for example `genImgOnTile/gtg.f90`). None of it is imported by `wogm`.
 
 ## Why archive instead of delete
 

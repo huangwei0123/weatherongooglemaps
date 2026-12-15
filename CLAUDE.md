@@ -15,7 +15,8 @@ Not for operational use. License: **MIT**.
 | `tests/` | pytest suite (offline; network calls monkeypatched) + `tests/web/*.test.mjs` (Node built-in test runner, no npm) |
 | `docs/`, `README.md`, `CHANGELOG.md` | Documentation (maintained by the documenter agent) |
 | `harness/` | Agent hand-off files: `PLAN.md`, `WORKLOG.md`, `EVALUATION.md` |
-| `legacy/` | Archived 2015 code (since M2): GTG turbulence (`gtg.f90`), PIREP verification, SIGWX, tile-on-demand (NCL + G-WAN + C shared memory), old front-ends (`uvmap/`, `weather-map-tool/`). Python 2 / NCL — reference only, not run |
+| `genImgOnTile/` | Git submodule → `https://github.com/huangwei0123/generate-image4google-maps-on-tile` (the former `legacy/gfs/`: NCL GFS tile generation `gen_gfs_tiles.sh` / `plot_gfs_tiles.ncl`, `view.html`, GTG `gtg.f90`, PIREP scripts). Active work happens here; commit inside the submodule, then bump the pointer in this repo |
+| `legacy/` | Archived 2015 code (since M2; `gfs/` moved to the `genImgOnTile/` submodule): PIREP verification, SIGWX, tile-on-demand (NCL + G-WAN + C shared memory), old front-ends (`uvmap/`, `weather-map-tool/`). Python 2 / NCL — reference only, not run |
 | `data/` | Git-ignored download and tile cache |
 | `.github/workflows/ci.yml` | CI: `uv sync --locked`, `ruff check`, `pytest` (incl. Node tests, Node 24) on Ubuntu + Windows; green on every milestone since 157e9a1 |
 

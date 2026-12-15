@@ -1,0 +1,3 @@
+[submodule "genImgOnTile"]
+	path = genImgOnTile
+	url = https://github.com/huangwei0123/generate-image4google-maps-on-tile.git

@@ -416,6 +416,7 @@ server {
 | `data/` | Git-ignored cache for GRIB2 records and rendered tiles (created at runtime) |
 | `harness/` | Re-activation plan, work log, evaluation (agent hand-off files) |
 | `docs/` | Architecture, data sources, legacy notes, development guide, images |
+| `genImgOnTile/` | Git submodule: [generate-image4google-maps-on-tile](https://github.com/huangwei0123/generate-image4google-maps-on-tile), the former `legacy/gfs/` (NCL GFS tile generation, GTG, PIREP scripts) under active development; run `git submodule update --init` after cloning |
 | `legacy/` | Archived 2015 code, not runnable (see [legacy/README.md](legacy/README.md) and [docs/LEGACY.md](docs/LEGACY.md)) |
 
 More docs: [ARCHITECTURE](docs/ARCHITECTURE.md) · [EMBEDDING](docs/EMBEDDING.md) · [DATA_SOURCES](docs/DATA_SOURCES.md) ·

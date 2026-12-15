@@ -7,6 +7,12 @@ run, imported or tested** by the new `wogm/` package. It needs Python 2, NCL,
 G-WAN, SysV IPC and data hosts that no longer exist. See
 [`docs/LEGACY.md`](../docs/LEGACY.md) for how it worked and why it stopped.
 
+The former `legacy/gfs/` now lives in its own repository,
+[generate-image4google-maps-on-tile](https://github.com/huangwei0123/generate-image4google-maps-on-tile),
+checked out as the submodule [`genImgOnTile/`](../genImgOnTile) at the repo root. The `gfs/…`
+paths below refer to that repository; their history before the move is in
+`git log -- legacy/gfs` here.
+
 The code is the repository owner's own and is MIT-licensed with the rest of the
 repo. Third-party libraries vendored inside the old front-ends keep their own
 licences.
