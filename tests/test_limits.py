@@ -9,6 +9,7 @@ from __future__ import annotations
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -151,7 +152,7 @@ def _hooked(handler) -> httpx.Client:
 
 
 def test_event_hook_charges_each_request():
-    limits.reset(config.Settings(nomads_per_min=2, aws_per_min=1))
+    limits.reset(config.Settings(nomads_per_min=2, aws_per_min=1, nomads_discovery_reserve=0))
     seen = []
 
     def handler(request):
@@ -309,7 +310,7 @@ def test_allowed_runs_window():
 def test_settings_m8b_defaults_and_env():
     s = config.from_env({})
     assert (s.tile_cache_mb, s.grib_cache_mb) == (2048, 3072)
-    assert (s.tile_rate_per_min, s.tile_burst, s.cold_tile_per_min, s.api_rate_per_min) == (1200, 600, 30, 30)
+    assert (s.tile_rate_per_min, s.tile_burst, s.cold_tile_per_min, s.api_rate_per_min) == (1200, 600, 10, 30)
     assert s.trust_proxy == 0 and s.docs is True and s.max_tracked_clients == 10_000
     s = config.from_env(
         {"WOGM_TILE_CACHE_MB": "1", "WOGM_TRUST_PROXY": "1", "WOGM_DOCS": "0", "WOGM_TILE_BURST": "5"}
@@ -454,3 +455,87 @@ def test_describe_embedding_settings():
     assert off[0].startswith("CORS off") and "Host header" in off[1]
     star = config.describe(config.from_env({"WOGM_CORS_ORIGINS": "*"}))
     assert "any origin" in star[0] and "no credentials" in star[0]
+
+
+# ---------------------------------------------------------------- M8c: discovery reserve
+
+
+def test_budget_reserve_keeps_room_for_discovery():
+    clock = FakeClock()
+    b = limits.UpstreamBudget("NOMADS", 5, clock=clock, reserve=2)
+    for _ in range(3):
+        b.acquire()  # field loads: per_min - reserve = 3
+    with pytest.raises(limits.UpstreamBusy) as e:
+        b.take()
+    assert "2 reserved for discovery" in str(e.value) and e.value.retry_after == 60
+    b.acquire(reserved=True)
+    b.take(reserved=True)  # discovery may use the reserve
+    with pytest.raises(limits.UpstreamBusy):
+        b.acquire(reserved=True)  # ... but not more than per_min
+    assert b.used() == 5
+    clock.t += 30
+    with pytest.raises(limits.UpstreamBusy) as e:
+        b.acquire()
+    assert e.value.retry_after == 30  # 5 used, limit 3: three hits (all at t=1000) must leave first
+    clock.t += 30
+    b.acquire()
+    with pytest.raises(ValueError):
+        limits.UpstreamBudget("x", 5, reserve=5)
+
+
+def test_discovery_context_routes_hook_charges_to_the_reserve():
+    limits.reset(config.Settings(nomads_per_min=4, nomads_discovery_reserve=2))
+    assert limits.NOMADS.reserve == 2
+
+    def handler(request):
+        return httpx.Response(200)
+
+    with _hooked(handler) as c:
+        c.get("https://nomads.ncep.noaa.gov/a")
+        c.get("https://nomads.ncep.noaa.gov/b")
+        with pytest.raises(limits.UpstreamBusy):
+            c.get("https://nomads.ncep.noaa.gov/c")  # field loads exhausted
+        with limits.discovery():
+            c.head("https://nomads.ncep.noaa.gov/d")
+            c.head("https://nomads.ncep.noaa.gov/e")
+            with pytest.raises(limits.UpstreamBusy):
+                c.head("https://nomads.ncep.noaa.gov/f")
+        with pytest.raises(limits.UpstreamBusy):
+            c.get("https://nomads.ncep.noaa.gov/g")  # the context ended
+    assert limits.NOMADS.used() == 4
+
+
+def test_dafs_discovery_uses_the_reserve(monkeypatch):
+    limits.reset(config.Settings(nomads_per_min=20, nomads_discovery_reserve=10))
+    limits.NOMADS.acquire(10)  # cold field loads used their whole share
+    with pytest.raises(limits.UpstreamBusy):
+        limits.NOMADS.acquire()
+    heads = []
+
+    def handler(request):
+        heads.append(request.method)
+        return httpx.Response(200)
+
+    c = httpx.Client(transport=httpx.MockTransport(handler), event_hooks=limits.EVENT_HOOKS)
+    with c:
+        run = dafs.latest_complete_run(now=datetime(2026, 12, 11, 12, 5, tzinfo=UTC), client=c)
+    assert run == datetime(2026, 12, 11, 12, tzinfo=UTC) and heads == ["HEAD", "HEAD"]
+    assert limits.NOMADS.used() == 12
+
+
+def test_settings_m8c_defaults_reserve_cap_and_warnings():
+    s = config.from_env({})
+    assert (s.nomads_per_min, s.nomads_discovery_reserve, s.cold_tile_per_min) == (60, 10, 10)
+    assert s.effective_nomads_reserve == 10 and config.budget_warnings(s) == []
+    s = config.from_env({"WOGM_NOMADS_PER_MIN": "20", "WOGM_NOMADS_DISCOVERY_RESERVE": "10"})
+    assert s.effective_nomads_reserve == 10
+    assert [w for w in config.budget_warnings(s) if "starve" in w]  # 2 * 10 > 20 - 10
+    s = config.from_env({"WOGM_NOMADS_PER_MIN": "6"})
+    assert s.effective_nomads_reserve == 3
+    warn = config.budget_warnings(s)
+    assert any("capped to 3" in w for w in warn)
+    assert any("WOGM_COLD_TILE_PER_MIN=10" in w and "starve" in w for w in warn)
+    assert config.budget_warnings(config.Settings(cold_tile_per_min=30)) != []  # 60 > 50
+    assert config.Settings(nomads_per_min=1).effective_nomads_reserve == 0
+    with pytest.raises(ValueError):
+        config.from_env({"WOGM_NOMADS_DISCOVERY_RESERVE": "-1"})

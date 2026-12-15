@@ -7,7 +7,9 @@ Endpoints (verified 2026-12-10, ``format=json``):
   ``date=YYYYMMDD_HHMM`` + ``age`` returns the window ending at ``date`` (both ends inclusive);
   a fractional ``age=0.5`` and a ``date`` in the near future are accepted (verified 2026-12-11).
   :func:`pireps` therefore splits a request into fixed, cacheable half-hour windows (M5c),
-  fetched concurrently (M8a).
+  fetched concurrently (M8a). Since M8c they are always fetched for one fixed region
+  (``PIREP_REGION``, CONUS) and filtered locally to the client's bbox, so the upstream cache
+  keys never depend on client input: every request draws on the same ``2 * MAX_AGE_H`` keys.
 - ``/api/data/airsigmet``: US domestic SIGMETs (incl. convective) / AIRMETs; altitudes in ft.
 - ``/api/data/isigmet``: international SIGMETs (ICAO format); ``coords`` is a ring, or a list
   of rings when ``geom == "AREAS"``.
@@ -19,7 +21,11 @@ AWC asks clients to send a descriptive User-Agent, keep requests small and infre
 ``TTL_S`` seconds (5 min); closed PIREP windows (ended more than 10 min ago) for
 ``CLOSED_TTL_S`` (1 h). Concurrent misses of the same (endpoint, params) collapse to one
 upstream request, a global sliding-window guard keeps us far below the AWC limit, and a stale
-copy (up to ``STALE_MAX_S``) is served when AWC is unreachable.
+copy (up to ``STALE_MAX_S``) is served when AWC is unreachable. The key set is fixed (M8c:
+``2 * MAX_AGE_H`` PIREP windows + ``len(ADVISORY_TYPES)`` advisories), and an import-time check
+keeps it within the guard, so a cold start of every key fits in one minute and no client can
+starve others by choosing bboxes or ages. When the guard refuses, :class:`AwcRateLimited` carries
+``retry_after`` (seconds until the oldest guard entry leaves the minute).
 """
 
 from __future__ import annotations
@@ -51,14 +57,29 @@ STALE_MAX_S = 3600.0  # serve a cached copy up to 1 h old when AWC fails
 MAX_UPSTREAM_PER_MIN = 20  # our own guard, well below AWC's 100 requests/min
 MAX_CACHE_ENTRIES = 128  # PIREP windows are cached individually
 MAX_RESULTS = 400  # AWC returns at most 400 entries; a full page means "truncated"
-PIREP_FETCH_WORKERS = 4  # PIREP windows fetched in parallel (all 4 of the default 2 h request)
+PIREP_FETCH_WORKERS = 6  # PIREP windows fetched in parallel (all 5 of the default 2 h request)
 
 ENDPOINTS = {"pirep", "airsigmet", "isigmet", "gairmet"}
 ADVISORY_TYPES = {"sigmet": "airsigmet", "isigmet": "isigmet", "gairmet": "gairmet"}
 
 CONUS_BBOX = (20.0, -130.0, 55.0, -60.0)  # minLat, minLon, maxLat, maxLon (AWC order)
+# M8c (user decision 1): upstream PIREPs are only ever requested for this region; a client's
+# bbox is a local filter, clipped to it.
+PIREP_REGION = CONUS_BBOX
 DEFAULT_AGE_H = 2
 MAX_AGE_H = 6
+PIREP_KEYS = 2 * MAX_AGE_H  # distinct upstream PIREP windows at any moment (see pirep_windows)
+
+
+def check_guard_fits_all_keys() -> None:
+    """A cold start of every upstream key (all PIREP windows + all advisory types) must fit in
+    the guard's minute, so no mix of client requests can make one key starve another (M8c)."""
+    keys = PIREP_KEYS + len(ADVISORY_TYPES)
+    if keys > MAX_UPSTREAM_PER_MIN:
+        raise RuntimeError(f"{keys} AWC upstream keys exceed the guard of {MAX_UPSTREAM_PER_MIN}/min")
+
+
+check_guard_fits_all_keys()
 FL_TOLERANCE = 20  # hundreds of feet: ±2000 ft
 
 # Intensity words -> category. Ranges such as "LGT-MOD" take the upper bound (hazard display).
@@ -78,7 +99,14 @@ class AwcError(RuntimeError):
 
 
 class AwcRateLimited(AwcError):
-    """Our own upstream guard refused a request and no cached copy exists."""
+    """Our own upstream guard refused a request and no cached copy exists.
+
+    ``retry_after``: seconds until the oldest guard entry leaves the sliding minute (>= 1).
+    """
+
+    def __init__(self, message: str, retry_after: float = 60.0) -> None:
+        super().__init__(message)
+        self.retry_after = max(1, math.ceil(retry_after))
 
 
 # ---------------------------------------------------------------- cache + fetch
@@ -124,6 +152,10 @@ class AwcClient:
             self._recent.popleft()
         return len(self._recent) < MAX_UPSTREAM_PER_MIN
 
+    def _retry_after(self, now: float) -> float:
+        """Seconds until the guard admits one more request (call under ``_lock``)."""
+        return 60.0 - (now - self._recent[0]) if self._recent else 1.0
+
     def get(self, endpoint: str, params: dict[str, str], ttl_s: float | None = None) -> tuple[Any, dict]:
         """Return ``(data, info)``; info has ``cached``, ``stale``, ``age_s`` and ``fetched_at``.
 
@@ -146,8 +178,11 @@ class AwcClient:
                 allowed = self._allow_upstream(now)
                 if allowed:
                     self._recent.append(now)
+                else:
+                    wait = self._retry_after(now)
             if not allowed:
-                return self._stale(key, now, endpoint, AwcRateLimited("upstream request budget exhausted"))
+                limited = AwcRateLimited("upstream request budget exhausted", retry_after=wait)
+                return self._stale(key, now, endpoint, limited)
             try:
                 data = self._fetch(endpoint, params)
             except AwcError as exc:
@@ -499,26 +534,42 @@ def _fmt(t: datetime) -> str:
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def pirep_windows(now: datetime, age: int) -> list[tuple[datetime, datetime]]:
-    """Fixed upstream windows ``(start, end)`` that together cover ``[now - age h, now]``.
+def all_pirep_windows(now: datetime) -> list[tuple[datetime, datetime]]:
+    """The fixed set of ``PIREP_KEYS`` upstream windows ``(start, end)`` at time ``now``, newest first.
 
     Windows are aligned to :00/:30 UTC so their cache keys stay stable: the open half hour
     ``[F, F+30 min]`` (F = ``now`` floored to :00/:30; its end may lie in the future, which AWC
-    accepts), ``2*age - 2`` closed half hours before it, and one closed **hour** at the old end.
-    Half hours throughout would need ``2*age + 1`` requests; merging the oldest two keeps it at
-    ``2*age`` (4 for the default 2 h). AWC returns the newest reports first, so if that hour hits
-    the 400 cap the reports lost are its oldest ones. Newest window first.
+    accepts), ``2 * MAX_AGE_H - 2`` closed half hours before it, and one closed **hour** at the old
+    end. Together they cover ``[now - MAX_AGE_H h, now]`` with ``2 * MAX_AGE_H`` requests (12).
+    AWC returns the newest reports first, so if that hour hits the 400 cap the reports lost are
+    its oldest ones.
     """
-    if not (1 <= age <= MAX_AGE_H):
-        raise ValueError(f"age must be 1-{MAX_AGE_H} hours")
     now = now.astimezone(UTC).replace(second=0, microsecond=0)
     floor = now.replace(minute=now.minute - now.minute % WINDOW_MIN)
     half = timedelta(minutes=WINDOW_MIN)
-    ends = [floor + half - k * half for k in range(2 * age - 1)]
+    ends = [floor + half - k * half for k in range(2 * MAX_AGE_H - 1)]
     windows = [(e - half, e) for e in ends]
     oldest_end = windows[-1][0]
     windows.append((oldest_end - 2 * half, oldest_end))
     return windows
+
+
+def pirep_windows(now: datetime, age: int) -> list[tuple[datetime, datetime]]:
+    """The windows covering ``[now - age h, now]``: the shortest newest-first prefix of
+    :func:`all_pirep_windows` (M8c), so every age shares the same ``PIREP_KEYS`` cache keys.
+
+    That is ``2 * age + 1`` half hours for ``age < MAX_AGE_H`` (5 for the default 2 h; ``now - age``
+    falls inside the oldest one) and all ``2 * MAX_AGE_H`` windows for ``MAX_AGE_H``.
+    """
+    if not (1 <= age <= MAX_AGE_H):
+        raise ValueError(f"age must be 1-{MAX_AGE_H} hours")
+    oldest = now.astimezone(UTC).replace(second=0, microsecond=0) - timedelta(hours=age)
+    out: list[tuple[datetime, datetime]] = []
+    for w in all_pirep_windows(now):
+        out.append(w)
+        if w[0] <= oldest:
+            break
+    return out
 
 
 def _window_params(bbox: tuple[float, float, float, float], start: datetime, end: datetime) -> dict:
@@ -538,12 +589,41 @@ def _obs_epoch(rec: dict) -> float | None:
     return None
 
 
+def _in_bbox(rec: dict, bbox: tuple[float, float, float, float]) -> bool:
+    lat, lon = _num(rec.get("lat")), _num(rec.get("lon"))
+    if lat is None or lon is None:
+        return False
+    if lon > 180.0:  # AWC uses [-180, 180]; normalise defensively (bboxes are within it too)
+        lon -= 360.0
+    return bbox[0] <= lat <= bbox[2] and bbox[1] <= lon <= bbox[3]
+
+
+def clip_bbox(
+    bbox: tuple[float, float, float, float], region: tuple[float, float, float, float] = PIREP_REGION
+) -> tuple[tuple[float, float, float, float] | None, bool]:
+    """``(bbox ∩ region or None when they do not overlap, clipped)``; ``clipped`` is true when
+    ``bbox`` extends outside ``region``."""
+    lat0, lon0 = max(bbox[0], region[0]), max(bbox[1], region[1])
+    lat1, lon1 = min(bbox[2], region[2]), min(bbox[3], region[3])
+    clipped = (lat0, lon0, lat1, lon1) != tuple(bbox)
+    if lat0 > lat1 or lon0 > lon1:
+        return None, True
+    return (lat0, lon0, lat1, lon1), clipped
+
+
 def pireps(
     bbox: tuple[float, float, float, float] = CONUS_BBOX,
     age: int = DEFAULT_AGE_H,
     now: datetime | None = None,
 ) -> dict:
-    """PIREPs of the last ``age`` hours, fetched as cached half-hour windows (see :func:`pirep_windows`).
+    """PIREPs of the last ``age`` hours inside ``bbox``, fetched as cached windows (see
+    :func:`pirep_windows`).
+
+    Upstream requests always use ``PIREP_REGION`` (M8c), whatever ``bbox`` is, so the cache key
+    is the window only; records are then filtered locally to ``bbox`` (point in box).
+    ``metadata.bbox`` is the requested box, ``metadata.upstream_bbox`` the region, and
+    ``metadata.clipped`` is true when the request extends outside the region. A bbox that does
+    not overlap the region returns an empty collection without any upstream request.
 
     Records are merged and de-duplicated by ``(obsTime, lat, lon, rawOb)`` (window ends are
     inclusive on both sides, so boundary reports appear twice) and clipped to
@@ -557,13 +637,28 @@ def pireps(
     windows = pirep_windows(now, age)
     start_t = now - timedelta(hours=age)
     awc_client = client  # the module-level client (replaced in tests)
+    region = PIREP_REGION
+    inside, clipped = clip_bbox(bbox, region)
+    if inside is None:  # nothing of the request lies in the region: no upstream request at all
+        nothing = {"cached": True, "stale": False, "age_s": 0, "fetched_at": None}
+        fc = to_feature_collection("pirep", [], nothing)
+        fc["metadata"].update(
+            bbox=list(bbox),
+            upstream_bbox=list(region),
+            clipped=True,
+            age_h=age,
+            window=[_fmt(start_t), _fmt(now)],
+            incomplete=False,
+            windows=[],
+        )
+        return fc
 
     def fetch(window: tuple[datetime, datetime]) -> tuple[Any, dict] | AwcError:
         w_start, w_end = window
         closed = (now - w_end).total_seconds() > CLOSED_AFTER_S
         try:
             return awc_client.get(
-                "pirep", _window_params(bbox, w_start, w_end), ttl_s=CLOSED_TTL_S if closed else TTL_S
+                "pirep", _window_params(region, w_start, w_end), ttl_s=CLOSED_TTL_S if closed else TTL_S
             )
         except AwcError as exc:
             return exc
@@ -602,6 +697,8 @@ def pireps(
             t = _obs_epoch(rec)
             if t is not None and not (start_t.timestamp() <= t <= now.timestamp()):
                 continue
+            if not _in_bbox(rec, inside):
+                continue
             key = (rec.get("obsTime"), rec.get("lat"), rec.get("lon"), rec.get("rawOb"))
             merged.setdefault(key, rec)
     if not infos:
@@ -616,6 +713,8 @@ def pireps(
     fc = to_feature_collection("pirep", records, info)
     fc["metadata"].update(
         bbox=list(bbox),
+        upstream_bbox=list(region),
+        clipped=clipped,
         age_h=age,
         window=[_fmt(start_t), _fmt(now)],
         upstream_count=upstream_count,

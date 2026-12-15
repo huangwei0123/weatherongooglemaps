@@ -146,6 +146,7 @@ def latest_run(
     one cycle at a time for up to ``max_back`` hours.
 
     ``also`` lists further ``(product, fhr)`` pairs that must exist for the same cycle.
+    The HEAD probes may use the NOMADS discovery reserve (M8c, :func:`wogm.limits.discovery`).
     """
     validate_fhr(product, fhr)
     step = product_info(product)["cycle_hours"]
@@ -153,11 +154,13 @@ def latest_run(
     oldest = cycle - timedelta(hours=max_back)
     own = client is None
     client = client or _client()
+    probes = ((product, fhr), *also)
     try:
-        while cycle >= oldest:
-            if all(client.head(idx_url(cycle, p, h)).status_code == 200 for p, h in ((product, fhr), *also)):
-                return cycle
-            cycle -= timedelta(hours=step)
+        with limits.discovery():
+            while cycle >= oldest:
+                if all(client.head(idx_url(cycle, p, h)).status_code == 200 for p, h in probes):
+                    return cycle
+                cycle -= timedelta(hours=step)
     finally:
         if own:
             client.close()

@@ -115,9 +115,12 @@ def _client() -> httpx.Client:
 
 
 def latest_run(now: datetime | None = None, max_back: int = 8, fhr: int = 0) -> datetime:
-    """Newest cycle whose f``fhr`` idx exists on AWS, stepping back 6 h at a time."""
+    """Newest cycle whose f``fhr`` idx exists on AWS, stepping back 6 h at a time.
+
+    Runs inside :func:`wogm.limits.discovery`, so it may use a budget's discovery reserve (M8c).
+    """
     cycle = _cycle_floor(now or datetime.now(UTC))
-    with _client() as client:
+    with _client() as client, limits.discovery():
         for _ in range(max_back):
             r = client.head(aws_idx_url(cycle, fhr))
             if r.status_code == 200:

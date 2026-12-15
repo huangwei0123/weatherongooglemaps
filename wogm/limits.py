@@ -6,7 +6,9 @@
 - :class:`UpstreamBudget`: a sliding-window request budget per upstream host family
   (NOMADS, AWS). Every outgoing HTTP request of ``wogm.gfs`` / ``wogm.dafs`` is charged through
   the httpx event hook :func:`charge_request`; an exhausted budget raises :class:`UpstreamBusy`,
-  which the app answers with **503** and ``Retry-After``.
+  which the app answers with **503** and ``Retry-After``. A ``reserve`` (M8c) keeps the last
+  requests of the minute for latest-run discovery: field loads stop at ``per_min - reserve``,
+  requests made inside :func:`discovery` may use the whole budget.
 - :class:`DownloadSlots`: a bounded semaphore capping concurrent field loads.
 - :class:`ClientLimiter` (M8b): per-client token buckets (tiles, cold tiles, AWC endpoints);
   over the limit raises :class:`ClientLimited`, which the app answers with **429** and
@@ -19,6 +21,7 @@ Multi-process coordination is out of scope (one uvicorn worker).
 
 from __future__ import annotations
 
+import contextvars
 import ipaddress
 import math
 import threading
@@ -75,7 +78,11 @@ class KeyedLocks:
 
 
 class UpstreamBudget:
-    """At most ``per_min`` requests in any sliding ``window_s`` seconds (default 60)."""
+    """At most ``per_min`` requests in any sliding ``window_s`` seconds (default 60).
+
+    ``reserve`` (M8c) requests of the minute are kept for discovery: a plain :meth:`acquire`
+    fails once ``per_min - reserve`` are used, ``acquire(reserved=True)`` may use all ``per_min``.
+    """
 
     def __init__(
         self,
@@ -83,11 +90,15 @@ class UpstreamBudget:
         per_min: int,
         clock: Callable[[], float] = time.monotonic,
         window_s: float = 60.0,
+        reserve: int = 0,
     ) -> None:
         if per_min < 1:
             raise ValueError("per_min must be >= 1")
+        if not 0 <= reserve < per_min:
+            raise ValueError(f"reserve must be in 0..{per_min - 1}, got {reserve}")
         self.name = name
         self.per_min = per_min
+        self.reserve = reserve
         self.clock = clock
         self.window_s = window_s
         self._recent: deque[float] = deque()
@@ -97,22 +108,45 @@ class UpstreamBudget:
         while self._recent and now - self._recent[0] >= self.window_s:
             self._recent.popleft()
 
-    def acquire(self, n: int = 1) -> None:
-        """Charge ``n`` requests or raise :class:`UpstreamBusy` (nothing is charged then)."""
+    def acquire(self, n: int = 1, reserved: bool = False) -> None:
+        """Charge ``n`` requests or raise :class:`UpstreamBusy` (nothing is charged then).
+
+        ``reserved`` requests (discovery) may use the reserve; others stop at ``per_min - reserve``.
+        """
+        limit = self.per_min if reserved else self.per_min - self.reserve
         with self._lock:
             now = self.clock()
             self._prune(now)
-            if len(self._recent) + n > self.per_min:
-                wait = self.window_s - (now - self._recent[0]) if self._recent else self.window_s
-                raise UpstreamBusy(
-                    f"{self.name} request budget ({self.per_min}/min) exhausted", math.ceil(wait)
-                )
+            used = len(self._recent)
+            if used + n > limit:
+                # the (used + n - limit)-th oldest hit has to leave the window first
+                k = min(used - 1, max(0, used + n - limit - 1))
+                wait = self.window_s - (now - self._recent[k]) if self._recent else self.window_s
+                what = f"{self.name} request budget ({self.per_min}/min"
+                what += f", {self.reserve} reserved for discovery)" if self.reserve and not reserved else ")"
+                raise UpstreamBusy(f"{what} exhausted", math.ceil(wait))
             self._recent.extend([now] * n)
+
+    take = acquire  # alias used in the plan (M8c)
 
     def used(self) -> int:
         with self._lock:
             self._prune(self.clock())
             return len(self._recent)
+
+
+# Set inside :func:`discovery`; read by :func:`charge_request` (thread- and task-local).
+_RESERVED: contextvars.ContextVar[bool] = contextvars.ContextVar("wogm_reserved_budget", default=False)
+
+
+@contextmanager
+def discovery() -> Iterator[None]:
+    """Upstream requests made in this block (latest-run discovery) may use the budgets' reserve."""
+    token = _RESERVED.set(True)
+    try:
+        yield
+    finally:
+        _RESERVED.reset(token)
 
 
 class DownloadSlots:
@@ -262,7 +296,7 @@ def reset(settings: config.Settings | None = None, clock: Callable[[], float] | 
     """
     global NOMADS, AWS, DOWNLOADS, CLIENTS
     s = settings or config.settings
-    NOMADS = UpstreamBudget("NOMADS", s.nomads_per_min)
+    NOMADS = UpstreamBudget("NOMADS", s.nomads_per_min, reserve=s.effective_nomads_reserve)
     AWS = UpstreamBudget("AWS", s.aws_per_min)
     DOWNLOADS = DownloadSlots(s.max_concurrent_downloads)
     CLIENTS = ClientLimits(s, clock or time.monotonic)
@@ -285,7 +319,7 @@ def charge_request(request: httpx.Request) -> None:
     """httpx ``event_hooks["request"]`` hook: charge each outgoing request to its host's budget."""
     budget = budget_for_host(request.url.host)
     if budget is not None:
-        budget.acquire()
+        budget.acquire(reserved=_RESERVED.get())
 
 
 EVENT_HOOKS: dict[str, list[Callable]] = {"request": [charge_request]}

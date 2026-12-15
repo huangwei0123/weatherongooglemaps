@@ -10,7 +10,8 @@ Tests override settings by monkeypatching ``wogm.config.settings`` with
 
 M8b adds the disk-cache caps, the per-client rate limits, ``WOGM_TRUST_PROXY`` and ``WOGM_DOCS``.
 M6 adds ``WOGM_CORS_ORIGINS`` (opt-in CORS, off by default) and ``WOGM_PUBLIC_URL`` (base of the
-absolute tile URLs in TileJSON documents).
+absolute tile URLs in TileJSON documents). M8c adds ``WOGM_NOMADS_DISCOVERY_RESERVE`` and lowers
+the ``WOGM_COLD_TILE_PER_MIN`` default from 30 to 10 (round-4 decision 7).
 
 ``WOGM_DATA_DIR`` stays in ``wogm.gfs`` (it is needed before any other module loads).
 """
@@ -33,6 +34,9 @@ class Settings:
     keep_runs_gtgn: int = 8  # 15-min nowcasts -> 2 h (M4b)
     # Process-wide upstream budgets (HTTP requests per sliding minute, per host family).
     nomads_per_min: int = 60  # NOMADS allows 120 hits/min per IP (2021 notice); we use half
+    # Of those, kept for latest-run discovery (M8c): field loads stop at nomads_per_min - this.
+    # Capped at nomads_per_min // 2 (Settings.effective_nomads_reserve).
+    nomads_discovery_reserve: int = 10
     aws_per_min: int = 120
     # Field loads (download + decode) running at the same time.
     max_concurrent_downloads: int = 4
@@ -53,7 +57,9 @@ class Settings:
     # zoom/pan and hourly slider stepping; 600/1200 measured 0 x 429 in all three (WORKLOG M8b).
     tile_rate_per_min: int = 1200  # all tile requests (cached or not): refill rate
     tile_burst: int = 600  # tile bucket size: requests a client may send at once
-    cold_tile_per_min: int = 30  # tile requests that had to load their field (download or decode)
+    # tile requests that had to load their field (download or decode); M8c: 30 -> 10 so one
+    # client's allowance (<= 2 NOMADS hits per DAFS load) stays well inside the shared budget
+    cold_tile_per_min: int = 10
     api_rate_per_min: int = 30  # AWC proxy endpoints (/api/pireps, /api/advisories)
     max_tracked_clients: int = 10_000  # LRU bound on the number of tracked client addresses
     # Number of reverse proxies in front of the server whose X-Forwarded-For entries are trusted.
@@ -70,6 +76,12 @@ class Settings:
     # When set, TileJSON tile URLs are built from it and the request's Host header is ignored.
     # Empty: built from the request (scheme + validated Host header + root path).
     public_url: str = ""
+
+    @property
+    def effective_nomads_reserve(self) -> int:
+        """``nomads_discovery_reserve`` capped so at least half the NOMADS budget (and >= 1
+        request) stays usable by field loads (e.g. ``WOGM_NOMADS_PER_MIN=6`` -> reserve 3)."""
+        return max(0, min(self.nomads_discovery_reserve, self.nomads_per_min // 2, self.nomads_per_min - 1))
 
     def keep_runs(self, source: str) -> int:
         """Run-window length for a source name (``gfs``, ``dafs``, ``gtgn``)."""
@@ -201,6 +213,9 @@ def from_env(env: Mapping[str, str] | None = None) -> Settings:
         keep_runs_dafs=env_int(e, "WOGM_KEEP_RUNS_DAFS", d.keep_runs_dafs, 1, 200),
         keep_runs_gtgn=env_int(e, "WOGM_KEEP_RUNS_GTGN", d.keep_runs_gtgn, 1, 200),
         nomads_per_min=env_int(e, "WOGM_NOMADS_PER_MIN", d.nomads_per_min, 1, 10_000),
+        nomads_discovery_reserve=env_int(
+            e, "WOGM_NOMADS_DISCOVERY_RESERVE", d.nomads_discovery_reserve, 0, 10_000
+        ),
         aws_per_min=env_int(e, "WOGM_AWS_PER_MIN", d.aws_per_min, 1, 10_000),
         max_concurrent_downloads=env_int(
             e, "WOGM_MAX_CONCURRENT_DOWNLOADS", d.max_concurrent_downloads, 1, 64
@@ -217,6 +232,29 @@ def from_env(env: Mapping[str, str] | None = None) -> Settings:
         cors_origins=parse_cors_origins(e.get("WOGM_CORS_ORIGINS", "")),
         public_url=parse_public_url(e.get("WOGM_PUBLIC_URL", "")),
     )
+
+
+HITS_PER_COLD_LOAD = 2  # a cold DAFS field load: one idx GET + one range GET (GFS fallback: 1-2)
+
+
+def budget_warnings(s: Settings) -> list[str]:
+    """Startup warnings about limits that let one client use up a shared budget (M8c)."""
+    out: list[str] = []
+    reserve = s.effective_nomads_reserve
+    if reserve != s.nomads_discovery_reserve:
+        out.append(
+            f"WOGM_NOMADS_DISCOVERY_RESERVE={s.nomads_discovery_reserve} capped to {reserve} "
+            f"(at most half of WOGM_NOMADS_PER_MIN={s.nomads_per_min})"
+        )
+    loads = s.nomads_per_min - reserve
+    if HITS_PER_COLD_LOAD * s.cold_tile_per_min > loads:
+        out.append(
+            f"WOGM_COLD_TILE_PER_MIN={s.cold_tile_per_min} lets one client spend up to "
+            f"{HITS_PER_COLD_LOAD * s.cold_tile_per_min} NOMADS hits/min, more than the "
+            f"{loads}/min left for field loads (WOGM_NOMADS_PER_MIN={s.nomads_per_min} minus "
+            f"{reserve} reserved for discovery): one client can starve the others"
+        )
+    return out
 
 
 def describe(s: Settings) -> list[str]:

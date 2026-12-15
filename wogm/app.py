@@ -12,6 +12,10 @@ Embedding (M6): ``GET /tilejson/{layer}.json`` (TileJSON 3.0.0 with absolute til
 resolved run), opt-in CORS via ``WOGM_CORS_ORIGINS`` (GET/HEAD, no credentials, only on
 ``/tiles/``, ``/tilejson/`` and ``/api/``), ``WOGM_PUBLIC_URL`` as the base of absolute URLs, and
 ``Cache-Control`` on the JSON endpoints.
+
+Fair sharing (M8c): every 503 carries ``Retry-After`` (the AWC guard's own wait, 60 s when the
+latest run is unknown, otherwise a 30 s fallback added by :class:`SecurityHeadersMiddleware`), and
+incomplete or stale AWC answers are not cached publicly for long (``no-store`` / ``max-age=60``).
 """
 
 from __future__ import annotations
@@ -70,6 +74,9 @@ SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "strict-origin-when-cross-origin",
 }
+# M8c: any 503 without its own Retry-After gets this one (so the header cannot regress).
+RETRY_AFTER_FALLBACK_S = 30
+RETRY_AFTER_LATEST_S = 60  # latest run unknown and nothing cached: discovery is retried after this
 GZIP_MIN_BYTES = 1000  # JSON/JS/CSS/HTML at or above this size are gzipped; PNG tiles never are
 
 # CORS (M6): only the embeddable API paths, read-only methods, and the headers an embedder needs.
@@ -81,6 +88,8 @@ CORS_MAX_AGE_S = 600
 # with a deploy; a "latest" TileJSON names a concrete run, which stays inside the run window
 # (6 DAFS / 4 GFS runs) far longer than 5 min.
 CACHE_AWC = "public, max-age=300"
+CACHE_AWC_STALE = "public, max-age=60"  # M8c: served from a stale copy while AWC failed
+CACHE_AWC_INCOMPLETE = "no-store"  # M8c: some PIREP windows missing; never cache publicly
 CACHE_METADATA = "public, max-age=3600"
 CACHE_TILEJSON_LATEST = "public, max-age=300"
 CACHE_TILEJSON_RUN = "public, max-age=3600"
@@ -104,6 +113,8 @@ pruner = cache.Pruner(data_dir=lambda: data_dir(), latest=lambda: _latest_runs()
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     for line in config.describe(config.settings):  # M6: effective embedding config
         log.info("%s", line)
+    for line in config.budget_warnings(config.settings):  # M8c: per-client vs shared budgets
+        log.warning("%s", line)
     if config.settings.cors_origins == ("*",):
         log.warning("WOGM_CORS_ORIGINS='*': any website can embed this server's tiles and API")
     pruner.start()
@@ -129,7 +140,8 @@ app = FastAPI(
 
 
 class SecurityHeadersMiddleware:
-    """Pure ASGI middleware: add :data:`SECURITY_HEADERS` to every HTTP response."""
+    """Pure ASGI middleware: add :data:`SECURITY_HEADERS` to every HTTP response, and
+    ``Retry-After: RETRY_AFTER_FALLBACK_S`` to any 503 that lacks one (M8c)."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -144,6 +156,8 @@ class SecurityHeadersMiddleware:
                 headers = MutableHeaders(scope=message)
                 for name, value in SECURITY_HEADERS.items():
                     headers.setdefault(name, value)
+                if message["status"] == 503:
+                    headers.setdefault("Retry-After", str(RETRY_AFTER_FALLBACK_S))
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
@@ -271,7 +285,11 @@ def latest_run_info(source: Source) -> dict:
                 if not local:
                     if isinstance(exc, limits.UpstreamBusy):
                         raise
-                    raise HTTPException(503, f"cannot determine latest {source.title} run: {exc}") from exc
+                    raise HTTPException(
+                        503,
+                        f"cannot determine latest {source.title} run: {exc}",
+                        headers={"Retry-After": str(RETRY_AFTER_LATEST_S)},
+                    ) from exc
                 log.warning("latest-run discovery failed (%s); using cached run %s", exc, local[0])
                 rid, origin = local[0], "cache"
     return {"source": source.name, "run": rid, "fhrs": list(source.fhrs), "from": origin}
@@ -393,6 +411,16 @@ def api_runs_latest(source: str = "gfs") -> dict:
     return latest_run_info(get_source(source))
 
 
+def awc_cache_control(fc: dict) -> str:
+    """``Cache-Control`` for an AWC GeoJSON answer (M8c): incomplete -> no-store, stale -> 60 s."""
+    meta = fc.get("metadata", {})
+    if meta.get("incomplete"):
+        return CACHE_AWC_INCOMPLETE
+    if meta.get("stale"):
+        return CACHE_AWC_STALE
+    return CACHE_AWC
+
+
 def _awc_call(request: Request, fn, *args) -> dict:
     limits.CLIENTS.api.take(client_id(request))  # M8b: per-client AWC proxy limit -> 429
     try:
@@ -400,7 +428,11 @@ def _awc_call(request: Request, fn, *args) -> dict:
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except awc.AwcRateLimited as exc:
-        raise HTTPException(503, f"AWC request budget exhausted, retry in a minute: {exc}") from exc
+        raise HTTPException(
+            503,
+            f"AWC request budget exhausted: {exc}; retry in {exc.retry_after} s",
+            headers={"Retry-After": str(exc.retry_after)},
+        ) from exc
     except awc.AwcError as exc:
         raise HTTPException(502, str(exc)) from exc
 
@@ -417,8 +449,9 @@ def api_pireps(
 ) -> dict:
     """Pilot reports (PIREP/AIREP) from the AWC Data API as GeoJSON points.
 
-    Fetched as fixed time windows (concurrently): the open window is cached 5 min, closed
-    windows (ended more than 10 min ago) 1 h.
+    Upstream, PIREPs are always fetched for the fixed CONUS region as fixed time windows
+    (concurrently): the open window is cached 5 min, closed windows (ended more than 10 min ago)
+    1 h. ``bbox`` filters them locally; ``metadata.clipped`` is true when it extends outside CONUS.
     """
     try:
         box = awc.parse_bbox(bbox)
@@ -426,7 +459,7 @@ def api_pireps(
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     out = awc.filter_fl(_awc_call(request, awc.pireps, box, age), level)
-    response.headers["Cache-Control"] = CACHE_AWC
+    response.headers["Cache-Control"] = awc_cache_control(out)
     return out
 
 
@@ -438,7 +471,7 @@ def api_advisories(
 ) -> dict:
     """SIGMET / international SIGMET / G-AIRMET polygons from the AWC Data API as GeoJSON (cached 5 min)."""
     out = _awc_call(request, awc.advisories, type)
-    response.headers["Cache-Control"] = CACHE_AWC
+    response.headers["Cache-Control"] = awc_cache_control(out)
     return out
 
 

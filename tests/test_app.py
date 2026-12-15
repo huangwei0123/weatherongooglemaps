@@ -749,3 +749,65 @@ def test_startup_logs_embedding_config(monkeypatch, caplog):
         pass
     text = caplog.text
     assert f"CORS on for {ORIGIN}" in text and "WOGM_PUBLIC_URL=https://wx.example.org" in text
+
+
+# ---------------------------------------------------------------- M8c: Retry-After, AWC caching
+
+
+def test_awc_guard_503_carries_retry_after(client, monkeypatch):
+    def limited(*args):
+        raise app_module.awc.AwcRateLimited("upstream request budget exhausted", retry_after=12.3)
+
+    monkeypatch.setattr(app_module.awc, "advisories", limited)
+    monkeypatch.setattr(app_module.awc, "pireps", limited)
+    for url in ("/api/advisories?type=gairmet", "/api/pireps"):
+        r = client.get(url)
+        assert r.status_code == 503 and r.headers["Retry-After"] == "13", url
+        assert "retry in 13 s" in r.json()["detail"]
+        assert "cache-control" not in r.headers
+
+
+def test_latest_unknown_503_carries_retry_after(client, monkeypatch):
+    def down(source):
+        raise RuntimeError("NOMADS unreachable")
+
+    monkeypatch.setattr(app_module, "discover_latest_run", down)
+    r = client.get("/api/runs/latest?source=dafs")
+    assert r.status_code == 503 and r.headers["Retry-After"] == str(app_module.RETRY_AFTER_LATEST_S) == "60"
+    r = client.get("/tiles/gtg_edr/latest/1/4/3/5.png?level=FL340")
+    assert r.status_code == 503 and r.headers["Retry-After"] == "60"
+
+
+def test_any_503_without_retry_after_gets_the_fallback(client, monkeypatch):
+    def bare_503(source):
+        raise app_module.HTTPException(503, "something else is unavailable")
+
+    monkeypatch.setattr(app_module, "latest_run_info", bare_503)
+    r = client.get("/api/runs/latest")
+    assert r.status_code == 503 and r.headers["Retry-After"] == "30"
+
+    # an explicit Retry-After is never overwritten
+    def explicit_503(source):
+        raise app_module.HTTPException(503, "x", headers={"Retry-After": "7"})
+
+    monkeypatch.setattr(app_module, "latest_run_info", explicit_503)
+    assert client.get("/api/runs/latest").headers["Retry-After"] == "7"
+    assert "retry-after" not in client.get("/api/layers").headers  # only on 503s
+
+
+@pytest.mark.parametrize(
+    "meta,expected",
+    [
+        ({"count": 1}, "public, max-age=300"),
+        ({"count": 1, "stale": False, "incomplete": False}, "public, max-age=300"),
+        ({"count": 1, "stale": True}, "public, max-age=60"),
+        ({"count": 1, "incomplete": True}, "no-store"),
+        ({"count": 1, "incomplete": True, "stale": True}, "no-store"),
+    ],
+)
+def test_awc_cache_control_follows_completeness(client, monkeypatch, meta, expected):
+    fc = {"type": "FeatureCollection", "features": [], "metadata": meta}
+    monkeypatch.setattr(app_module.awc, "pireps", lambda *a: fc)
+    monkeypatch.setattr(app_module.awc, "advisories", lambda *a: fc)
+    assert client.get("/api/pireps").headers["cache-control"] == expected
+    assert client.get("/api/advisories?type=sigmet").headers["cache-control"] == expected
