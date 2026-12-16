@@ -1,0 +1,11 @@
+1:0:d=2026121000:MXEDPRM:entire atmosphere:3 hour fcst:
+2:1385668:d=2026121000:EDPARM:30 m above mean sea level:3 hour fcst:
+3:1925435:d=2026121000:EDPARM:304 m above mean sea level:3 hour fcst:
+36:39968592:d=2026121000:EDPARM:10363 m above mean sea level:3 hour fcst:
+37:41052032:d=2026121000:EDPARM:10668 m above mean sea level:3 hour fcst:
+52:56691477:d=2026121000:EDPARM:15240 m above mean sea level:3 hour fcst:
+53:57700818:d=2026121000:CATEDR:30 m above mean sea level:3 hour fcst:
+155:142218433:d=2026121000:var discipline=0 master_table=2 parmcat=19 parm=50:30 m above mean sea level:3 hour fcst:
+156:142456792:d=2026121000:var discipline=0 master_table=2 parmcat=19 parm=50:304 m above mean sea level:3 hour fcst:
+204:167096478:d=2026121000:var discipline=0 master_table=2 parmcat=19 parm=50:14935 m above mean sea level:3 hour fcst:
+205:167344802:d=2026121000:var discipline=0 master_table=2 parmcat=19 parm=50:15240 m above mean sea level:3 hour fcst:

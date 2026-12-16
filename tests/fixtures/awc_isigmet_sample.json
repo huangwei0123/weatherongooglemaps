@@ -1,0 +1,174 @@
+[
+ {
+  "icaoId": "WAAA",
+  "firId": "WAAF",
+  "firName": "WAAF UJUNG PANDANG",
+  "receiptTime": "2026-12-10T16:00:32.674Z",
+  "validTimeFrom": 1796918400,
+  "validTimeTo": 1796940000,
+  "seriesId": "21",
+  "hazard": "VA",
+  "qualifier": "ERUPTION MT SEMERU",
+  "base": 0,
+  "top": 15000,
+  "geom": "AREA",
+  "coords": [
+   {
+    "lon": 112.917,
+    "lat": -8
+   },
+   {
+    "lon": 113.033,
+    "lat": -8.067
+   },
+   {
+    "lon": 113.033,
+    "lat": -8.6
+   },
+   {
+    "lon": 112.6,
+    "lat": -8.567
+   },
+   {
+    "lon": 112.5,
+    "lat": -8.2
+   },
+   {
+    "lon": 112.917,
+    "lat": -8
+   }
+  ],
+  "dir": "SW",
+  "spd": "5",
+  "chng": "NC",
+  "rawSigmet": "WVID21 WAAA 101600\nWAAF SIGMET 21 VALID 101600/102200 WAAA-\nWAAF UJUNG PANDANG  FIR VA\nERUPTION MT SEMERU PSN S0806 E11255 VA CLD OBS AT 1540Z WI S0800\nE11255 - S0804 E11302 - S0836 E11302 - S0834 E11236 - S0812 E11230 -\nS0800 E11255 SFC/FL150 MOV SW 05KT NC="
+ },
+ {
+  "icaoId": "KKCI",
+  "firId": "KZAK",
+  "firName": "OAKLAND OCEANIC",
+  "receiptTime": "2026-12-10T17:25:57.154Z",
+  "validTimeFrom": 1796923500,
+  "validTimeTo": 1796937900,
+  "seriesId": "ECHO 2",
+  "hazard": "TS",
+  "qualifier": "FRQ",
+  "base": null,
+  "top": 39000,
+  "geom": "AREAS",
+  "coords": [
+   [
+    {
+     "lon": 180,
+     "lat": 31.392
+    },
+    {
+     "lon": 179.3,
+     "lat": 31.183
+    },
+    {
+     "lon": 177.417,
+     "lat": 33.817
+    },
+    {
+     "lon": 180,
+     "lat": 34.713
+    },
+    {
+     "lon": 180,
+     "lat": 31.392
+    }
+   ],
+   [
+    {
+     "lon": 188.567,
+     "lat": 37.683
+    },
+    {
+     "lon": 190.2,
+     "lat": 34.433
+    },
+    {
+     "lon": 180,
+     "lat": 31.392
+    },
+    {
+     "lon": 180,
+     "lat": 34.713
+    },
+    {
+     "lon": 188.567,
+     "lat": 37.683
+    }
+   ]
+  ],
+  "dir": "E",
+  "spd": "20",
+  "chng": "INTSF",
+  "rawSigmet": "WSPN05 KKCI 101725\nKZAK SIGMET ECHO 2 VALID 101725/102125 KKCI-\nOAKLAND OCEANIC FIR FRQ TS OBS AT 1725Z WI N3741 W17126 - N3426\nW16948 - N3111 E17918 - N3349 E17725 - N3741 W17126. TOP FL390.\nMOV E 20KT. INTSF."
+ },
+ {
+  "icaoId": "EDZF",
+  "firId": "EDMM",
+  "firName": "EDMM MUENCHEN",
+  "receiptTime": "2026-12-10T17:51:10.930Z",
+  "validTimeFrom": 1796925600,
+  "validTimeTo": 1796936400,
+  "seriesId": "U01",
+  "hazard": "TURB",
+  "qualifier": "SEV",
+  "base": null,
+  "top": null,
+  "geom": "AREA",
+  "coords": [
+   {
+    "lon": 12.757,
+    "lat": 48.083
+   },
+   {
+    "lon": 12.73,
+    "lat": 48.11
+   },
+   {
+    "lon": 12.86,
+    "lat": 48.2
+   },
+   {
+    "lon": 13.011,
+    "lat": 48.255
+   },
+   {
+    "lon": 13.417,
+    "lat": 48.533
+   },
+   {
+    "lon": 13.033,
+    "lat": 48.7
+   },
+   {
+    "lon": 12.25,
+    "lat": 48.817
+   },
+   {
+    "lon": 10.783,
+    "lat": 48.217
+   },
+   {
+    "lon": 10.383,
+    "lat": 47.883
+   },
+   {
+    "lon": 12.35,
+    "lat": 47.817
+   },
+   {
+    "lon": 12.757,
+    "lat": 48.083
+   }
+  ],
+  "dir": null,
+  "spd": null,
+  "chng": null,
+  "rawSigmet": "WSDL33 EDZF 101750\nEDMM SIGMET U01 VALID 101800/102100 EDZF-\nEDMM MUENCHEN FIR SEV TURB FCST AT 1800Z WI N4928 E01159 - N4849\nE01239 - N4747 E01148 - N4810 E01013 - N4913 E01050 - N4928 E01159\nSFC/FL060 NC FCST AT 2100Z WI N4842 E01302 - N4849 E01215 - N4813\nE01047 - N4753 E01023 - N4749 E01221 - N4806 E01247 - N4832 E01325 -\nN4842 E01302="
+ }
+]

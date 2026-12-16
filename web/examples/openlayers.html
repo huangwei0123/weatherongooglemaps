@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>wogm tiles in OpenLayers</title>
+  <!-- OpenLayers (ol) 10.11.0 full build, pinned with Subresource Integrity (sha384 computed from
+       the npm tarball ol-10.11.0.tgz, byte-identical to the unpkg files, 2026-12-11). -->
+  <link rel="stylesheet" href="https://unpkg.com/ol@10.11.0/ol.css"
+        integrity="sha384-Jpg1uvTciFJuHq+90Ly0/2SKRT9yS5OhbIN5FuFoFWji9fc44ok8xxO88CJi8Z5W"
+        crossorigin="anonymous">
+  <script src="https://unpkg.com/ol@10.11.0/dist/ol.js"
+          integrity="sha384-rwbCGPbgxLkcQaFvIra1Vz3KBT1yBeF2/1VgLs/gCCNCJ61GHJGimHpkufVKcqap"
+          crossorigin="anonymous"></script>
+  <style>
+    html, body, #map { height: 100%; margin: 0; }
+    #info { position: absolute; left: 50px; top: 8px; z-index: 2; max-width: 46em; padding: 6px 8px;
+            background: rgba(255,255,255,.9); font: 13px/1.35 system-ui, sans-serif; border-radius: 4px; }
+    #legend span { display: inline-block; width: 12px; height: 12px; margin: 0 3px 0 8px; vertical-align: -2px; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div id="info"><div id="status">Loading…</div><div id="legend"></div></div>
+  <script type="module">
+    import { apiBase, escapeHtml, loadLegend, loadSigmets, loadTileSource, mapParams, OSM, statusText }
+      from "./common.js";
+
+    const statusEl = document.getElementById("status");
+    try {
+      const api = apiBase(location.search, location.origin);
+      const params = mapParams(location.search);
+      const [src, sig] = await Promise.all([loadTileSource(api, params), loadSigmets(api)]);
+
+      // Tiles are plain images drawn on a 2D canvas: no `crossOrigin` is set, so they load even
+      // without CORS (the canvas is then "tainted", which only matters for pixel reads).
+      const wogm = new ol.layer.Tile({
+        opacity: 0.8,
+        source: new ol.source.XYZ({
+          urls: src.tiles,
+          minZoom: src.minzoom,
+          maxZoom: src.maxzoom,
+          attributions: escapeHtml(src.attribution), // OpenLayers renders attributions as HTML
+        }),
+      });
+      const sigmets = new ol.layer.Vector({
+        source: new ol.source.Vector({
+          features: new ol.format.GeoJSON().readFeatures(sig.fc, { featureProjection: "EPSG:3857" }),
+          attributions: "SIGMETs: NOAA/NWS AWC",
+        }),
+        style: new ol.style.Style({
+          stroke: new ol.style.Stroke({ color: "#c62828", width: 2 }),
+          fill: new ol.style.Fill({ color: "rgba(198,40,40,0.12)" }),
+        }),
+      });
+      const map = new ol.Map({
+        target: "map",
+        layers: [
+          new ol.layer.Tile({ source: new ol.source.XYZ({ url: OSM.tiles, attributions: escapeHtml(OSM.attribution) }) }),
+          wogm,
+          sigmets,
+        ],
+        view: new ol.View({ center: ol.proj.fromLonLat([-97.5, 38.5]), zoom: 4.4, maxZoom: 10 }),
+      });
+      statusEl.textContent = statusText(src, sig);
+
+      const legend = document.getElementById("legend");
+      for (const stop of await loadLegend(src.legendUrl)) {
+        const sw = document.createElement("span");
+        sw.style.background = stop.color;
+        legend.append(sw, document.createTextNode(stop.label));
+      }
+      window.wogmExample = { map, src, sig };
+    } catch (err) {
+      statusEl.textContent = `Error: ${err.message || err}`;
+      console.error(err);
+    }
+  </script>
+</body>
+</html>

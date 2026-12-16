@@ -1,0 +1,320 @@
+html, body {
+  height: 100%;
+  margin: 0;
+  font-family: system-ui, sans-serif;
+}
+
+/* keep the hidden attribute effective on elements styled with display: flex */
+[hidden] {
+  display: none !important;
+}
+
+#map {
+  position: absolute;
+  inset: 0;
+}
+
+/* Floating boxes sit above the Leaflet panes (z-index 400-800) and Google controls. */
+#panel, #legend, #message, #disclaimer {
+  z-index: 1000;
+  position: absolute;
+  background: rgba(255, 255, 255, 0.92);
+  border-radius: 6px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  font-size: 13px;
+}
+
+#panel {
+  top: 10px;
+  right: 10px;
+  padding: 8px 12px;
+  min-width: 18em;
+  max-width: calc(100vw - 20px);
+  max-height: calc(100vh - 20px);
+  box-sizing: border-box;
+  overflow-y: auto;
+}
+
+#panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+/* collapsed: only the toggle button remains */
+#panel.collapsed {
+  min-width: 0;
+  padding: 4px;
+}
+
+#panel.collapsed #layer-title {
+  display: none;
+}
+
+#panel-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: inherit;
+  padding: 3px 8px;
+  border: 1px solid #bbb;
+  border-radius: 4px;
+  background: #fff;
+  cursor: pointer;
+}
+
+#panel-toggle:hover {
+  background: #f0f0f0;
+}
+
+#panel-toggle .icon {
+  font-size: 15px;
+  line-height: 1;
+}
+
+#panel .row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#panel label {
+  min-width: 4.5em;
+  color: #333;
+}
+
+#panel input[type="range"] {
+  flex: 1;
+}
+
+#layer-title {
+  font-size: 14px;
+}
+
+#run-info {
+  color: #555;
+}
+
+#fhr-label, #opacity-label {
+  font-variant-numeric: tabular-nums;
+  min-width: 3em;
+  text-align: right;
+}
+
+#valid-time {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+#valid-note {
+  font-size: 12px;
+  color: #6a4b00;
+}
+
+#legend {
+  left: 10px;
+  bottom: 40px;
+  padding: 6px 10px 4px;
+  width: 260px;
+}
+
+#legend-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+#legend-bar {
+  height: 12px;
+  border: 1px solid rgba(0, 0, 0, 0.3);
+  display: flex;
+}
+
+#legend-bar .swatch {
+  flex: 1;
+}
+
+#legend-ticks {
+  position: relative;
+  height: 14px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  margin-top: 2px;
+}
+
+/* each tick is centred on its stop; the end labels stay inside the box */
+#legend-ticks span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+/* binned legends with category labels: "light" above "≥0.15" */
+#legend-ticks.two-line {
+  height: 28px;
+}
+
+#legend-ticks.two-line span {
+  white-space: pre;
+  text-align: center;
+  line-height: 13px;
+}
+
+#legend-ticks span.first {
+  transform: none;
+}
+
+#legend-ticks span.last {
+  transform: translateX(-100%);
+}
+
+#disclaimer {
+  left: 10px;
+  bottom: 10px;
+  padding: 3px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #7a1c1c;
+}
+
+#message {
+  bottom: 70px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 36em;
+  background: #fff3cd;
+  color: #664d03;
+  border: 1px solid #ffe69c;
+  padding: 10px 14px;
+  font-size: 14px;
+}
+
+/* Google mode: NOAA attribution custom control */
+.gm-attribution {
+  background: rgba(255, 255, 255, 0.8);
+  font: 10px Roboto, Arial, sans-serif;
+  padding: 0 6px;
+  margin: 0 0 2px;
+  line-height: 14px;
+}
+
+/* AWC overlay toggles (PIREPs, SIGMET, G-AIRMET) */
+#overlays {
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  margin: 2px 0 0;
+  padding: 4px 8px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+#overlays legend {
+  padding: 0 4px;
+  color: #333;
+}
+
+#overlays label {
+  min-width: 0;
+}
+
+#overlays label.sub {
+  margin-left: 1.6em;
+  font-size: 12px;
+}
+
+#overlays label.sub.disabled {
+  color: #999;
+}
+
+#overlay-status {
+  color: #555;
+  font-size: 12px;
+}
+
+#pirep-key {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+
+#pirep-key img {
+  width: 16px;
+  height: 16px;
+  vertical-align: middle;
+  margin-right: 1px;
+  /* the symbols are hollow; a mid-grey chip shows the pale (trace/light) strokes like on the map */
+  background: #9aa4ad;
+  border-radius: 3px;
+}
+
+#pirep-key .key-note {
+  color: #555;
+}
+
+/* popups for PIREPs and advisories (Leaflet popup and Google InfoWindow) */
+.wx-popup {
+  font-size: 12px;
+  max-width: 340px;
+}
+
+.wx-popup h4 {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.wx-popup dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 1px 8px;
+  margin: 0 0 4px;
+}
+
+.wx-popup dt {
+  color: #555;
+}
+
+.wx-popup dd {
+  margin: 0;
+}
+
+.wx-popup pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: #f5f5f5;
+  padding: 4px;
+  margin: 0;
+  max-height: 12em;
+  overflow: auto;
+  font-size: 11px;
+}
+
+/* Narrow screens (phones): the disclaimer moves to the top left, next to the zoom buttons, so it
+   does not cover the map attribution at the bottom; the legend sits above the attribution. */
+@media (max-width: 600px) {
+  #disclaimer {
+    top: 10px;
+    bottom: auto;
+    left: 54px;
+    right: auto;
+    max-width: calc(100vw - 180px);
+    font-size: 11px;
+  }
+
+  #legend {
+    bottom: 44px;
+    width: min(260px, calc(100vw - 30px));
+  }
+
+  #panel {
+    min-width: 0;
+  }
+
+  /* expanded, the panel spans the width: start it below the disclaimer instead of covering it */
+  #panel:not(.collapsed) {
+    top: 40px;
+    left: 10px;
+    max-height: calc(100vh - 50px);
+  }
+}

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24">
+  <!-- wogm self-made PIREP symbol: turbulence, moderate (2 carets). MIT licence.
+       Stroke colour = the "moderate" bin colour of the gtg_edr tile legend (wogm/layers.py);
+       dark outline for contrast, no fill so the tile colour shows through. -->
+  <title>Turbulence PIREP: moderate</title>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 14 L12 6 L20 14 M4 20 L12 12 L20 20" stroke="#1b1b1b" stroke-opacity="0.85" stroke-width="5.2"/>
+    <path d="M4 14 L12 6 L20 14 M4 20 L12 12 L20 20" stroke="#f2d024" stroke-width="3"/>
+  </g>
+</svg>

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24">
+  <!-- wogm self-made PIREP symbol: icing, severe (3 bars). MIT licence.
+       Stroke colour = the "severe" bin colour of the ifi_sev tile legend (wogm/layers.py);
+       dark outline for contrast, no fill so the tile colour shows through. -->
+  <title>Icing PIREP: severe</title>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 7 A8 8.5 0 0 0 20 7 M8 4 V17 M12 4 V19 M16 4 V17" stroke="#1b1b1b" stroke-opacity="0.85" stroke-width="5.2"/>
+    <path d="M4 7 A8 8.5 0 0 0 20 7 M8 4 V17 M12 4 V19 M16 4 V17" stroke="#6a1fb0" stroke-width="3"/>
+  </g>
+</svg>

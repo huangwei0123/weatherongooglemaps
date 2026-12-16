@@ -1,0 +1,11 @@
+1:0:d=2026121000:ICPRB:152.4 m above mean sea level:3 hour fcst:
+2:238804:d=2026121000:ICPRB:304.8 m above mean sea level:3 hour fcst:
+20:7124645:d=2026121000:ICPRB:3048 m above mean sea level:3 hour fcst:
+21:7631309:d=2026121000:ICPRB:3200.4 m above mean sea level:3 hour fcst:
+61:17809959:d=2026121000:SIPD:152.4 m above mean sea level:3 hour fcst:
+80:23071351:d=2026121000:SIPD:3048 m above mean sea level:3 hour fcst:
+121:26626915:d=2026121000:var discipline=0 master_table=2 parmcat=19 parm=37:152.4 m above mean sea level:3 hour fcst:
+140:27811419:d=2026121000:var discipline=0 master_table=2 parmcat=19 parm=37:3048 m above mean sea level:3 hour fcst:
+141:27934160:d=2026121000:var discipline=0 master_table=2 parmcat=19 parm=37:3200.4 m above mean sea level:3 hour fcst:
+179:31831896:d=2026121000:var discipline=0 master_table=2 parmcat=19 parm=37:8991.6 m above mean sea level:3 hour fcst:
+180:31840638:d=2026121000:var discipline=0 master_table=2 parmcat=19 parm=37:9144 m above mean sea level:3 hour fcst:

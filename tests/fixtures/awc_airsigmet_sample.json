@@ -1,0 +1,94 @@
+[
+ {
+  "icaoId": "KKCI",
+  "alphaChar": "N",
+  "seriesId": "YANKEE 5",
+  "receiptTime": "2026-12-10T20:40:05.370Z",
+  "creationTime": "2026-12-10T20:39:00.000Z",
+  "validTimeFrom": 1796935140,
+  "validTimeTo": 1796949540,
+  "airSigmetType": "SIGMET",
+  "hazard": "TURB",
+  "altitudeHi1": null,
+  "altitudeHi2": 43000,
+  "altitudeLow1": 32000,
+  "altitudeLow2": null,
+  "movementDir": 180,
+  "movementSpd": 0,
+  "rawAirSigmet": "WSUS05 KKCI 102039\nSLCY WS 102039\nSIGMET YANKEE 5 VALID UNTIL 110039\nMT WY\nFROM 30N HVR TO 60NE BIL TO 50SW DDY TO 30SSE OCS TO 40NNW FCA TO\n30N HVR\nOCNL SEV TURB BTN FL320 AND FL430. DUE TO MTN WV ACT. CONDS CONTG\nBYD 0039Z.\n....",
+  "postProcessFlag": 0,
+  "severity": 5,
+  "coords": [
+   {
+    "lon": -109.77,
+    "lat": 49.039
+   },
+   {
+    "lon": -107.604,
+    "lat": 46.511
+   },
+   {
+    "lon": -107.078,
+    "lat": 42.499
+   },
+   {
+    "lon": -108.761,
+    "lat": 41.13
+   },
+   {
+    "lon": -114.575,
+    "lat": 48.822
+   },
+   {
+    "lon": -109.77,
+    "lat": 49.039
+   }
+  ]
+ },
+ {
+  "icaoId": "KKCI",
+  "alphaChar": "A",
+  "seriesId": "XRAY 7",
+  "receiptTime": "2026-12-10T20:42:06.013Z",
+  "creationTime": "2026-12-10T20:41:00.000Z",
+  "validTimeFrom": 1796935260,
+  "validTimeTo": 1796949660,
+  "airSigmetType": "SIGMET",
+  "hazard": "TURB",
+  "altitudeHi1": null,
+  "altitudeHi2": 15000,
+  "altitudeLow1": null,
+  "altitudeLow2": null,
+  "movementDir": 180,
+  "movementSpd": 0,
+  "rawAirSigmet": "WSUS05 KKCI 102041\nSLCX WS 102041\nSIGMET XRAY 7 VALID UNTIL 110041\nID MT WY\nFROM 20NNE HVR TO 60SSE BOY TO 20WNW OCS TO 30WNW DLN TO 40NNW\nFCA TO 20NNE HVR\nOCNL SEV TURB BLW 150. DUE TO STG LOW LVL WNDS AND MTN WV ACT.\nRPTD BY ACFT. CONDS CONTG BYD 0041Z.\n....",
+  "postProcessFlag": 0,
+  "severity": 5,
+  "coords": [
+   {
+    "lon": -109.581,
+    "lat": 48.848
+   },
+   {
+    "lon": -107.771,
+    "lat": 42.54
+   },
+   {
+    "lon": -109.433,
+    "lat": 41.714
+   },
+   {
+    "lon": -113.209,
+    "lat": 45.435
+   },
+   {
+    "lon": -114.575,
+    "lat": 48.822
+   },
+   {
+    "lon": -109.581,
+    "lat": 48.848
+   }
+  ]
+ }
+]

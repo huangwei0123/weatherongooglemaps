@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>wogm: weather tiles</title>
+  <link rel="stylesheet" href="/style.css">
+  <!-- Sets window.WOGM_CONFIG (served from the git-ignored web/config.local.js, or a stub). -->
+  <script src="/config.js"></script>
+  <script type="module" src="/main.js"></script>
+</head>
+<body>
+  <div id="map"></div>
+  <div id="panel">
+    <div class="row panel-head">
+      <button type="button" id="panel-toggle" aria-controls="panel-body" aria-expanded="true"
+              title="Hide the controls">
+        <span class="icon" aria-hidden="true">☰</span><span class="text">Hide</span></button>
+      <strong id="layer-title">loading…</strong>
+    </div>
+    <div id="panel-body">
+      <div class="row">
+        <span id="run-info"></span>
+      </div>
+      <div class="row">
+        <label for="layer">Layer</label>
+        <select id="layer"></select>
+      </div>
+      <div class="row" id="level-row" hidden>
+        <label for="level">Level</label>
+        <select id="level"></select>
+      </div>
+      <div class="row">
+        <label for="fhr">Forecast</label>
+        <input id="fhr" type="range" min="0" max="0" step="1" value="0" disabled
+               aria-describedby="valid-time">
+        <span id="fhr-label">f000</span>
+      </div>
+      <div class="row">
+        <span id="valid-time" aria-live="polite">Valid —</span>
+      </div>
+      <div class="row" id="valid-note" hidden></div>
+      <div class="row">
+        <label for="opacity">Opacity</label>
+        <input id="opacity" type="range" min="0" max="100" step="5" value="60">
+        <span id="opacity-label">60%</span>
+      </div>
+      <fieldset id="overlays">
+        <legend>AWC reports and advisories</legend>
+        <label><input type="checkbox" data-overlay="pireps"> PIREPs (last 2 h, CONUS)</label>
+        <label class="sub" id="fl-filter-row" title="Only PIREPs whose flight level or reported layer is within ±2000 ft of the selected level">
+          <input type="checkbox" id="fl-filter"> only ±2000 ft of <span id="fl-filter-level">level</span></label>
+        <label><input type="checkbox" data-overlay="sigmet"> SIGMET (US)</label>
+        <label><input type="checkbox" data-overlay="isigmet"> International SIGMET</label>
+        <label><input type="checkbox" data-overlay="gairmet"> G-AIRMET (CONUS)</label>
+        <div class="row">
+          <button type="button" id="overlay-refresh">Refresh</button>
+          <span id="overlay-status" aria-live="polite"></span>
+        </div>
+        <div id="pirep-key" hidden>
+          <span class="key-row"><img src="/img/pirep-turb-light.svg" alt=""><img src="/img/pirep-turb-moderate.svg"
+            alt=""><img src="/img/pirep-turb-severe.svg" alt=""><img src="/img/pirep-turb-extreme.svg"
+            alt=""> turbulence: light · mod · sev · extreme</span>
+          <span class="key-row"><img src="/img/pirep-ice-trace.svg" alt=""><img src="/img/pirep-ice-light.svg"
+            alt=""><img src="/img/pirep-ice-moderate.svg" alt=""><img src="/img/pirep-ice-severe.svg"
+            alt=""> icing: trace · light · mod · sev</span>
+          <span class="key-note">Same colour = same category as the tile legend
+            (turbulence: GTG, icing: IFI severity). Grey dot: none reported.</span>
+        </div>
+      </fieldset>
+    </div>
+  </div>
+  <div id="legend" hidden>
+    <div id="legend-title"></div>
+    <div id="legend-bar"></div>
+    <div id="legend-ticks"></div>
+  </div>
+  <div id="message" hidden></div>
+  <footer id="disclaimer">Not for operational use. Data: NOAA.</footer>
+</body>
+</html>
